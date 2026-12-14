@@ -9,8 +9,8 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@fontsource/fraunces": "^5.2.8",
-    "@fontsource/ibm-plex-sans": "^5.2.6",
+    "@fontsource/fraunces": "^5.3.1",
+    "@fontsource/ibm-plex-sans": "^5.3.1",
     "@mon22r/domain": "workspace:*",
     "@tma.js/sdk": "^3.3.0",
     "react": "^19.1.0",
