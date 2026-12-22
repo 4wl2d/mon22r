@@ -19,6 +19,7 @@
     "rules": {
       "preset": "recommended",
       "style": {
+        "noDescendingSpecificity": "off",
         "noNonNullAssertion": "error",
         "useImportType": "error",
         "useNodejsImportProtocol": "error"

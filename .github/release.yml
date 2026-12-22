@@ -1,0 +1,20 @@
+# Sections of the notes the pipeline publishes after a release. A pull request appears once, in the first section
+# that has one of its labels.
+changelog:
+  categories:
+    - title: New
+      labels: [enhancement]
+    - title: Fixed
+      labels: [bug, security, accessibility]
+    - title: Dependencies
+      labels: [dependencies]
+    - title: Mini App
+      labels: [mini-app]
+    - title: Bot and ledger
+      labels: [bot]
+    - title: Delivery
+      labels: [deployment, ci]
+    - title: Documentation
+      labels: [documentation]
+    - title: Everything else
+      labels: ["*"]

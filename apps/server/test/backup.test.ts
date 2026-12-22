@@ -25,7 +25,7 @@ function liveDatabase(directory: string) {
   migrate(db);
   onCleanup(() => db.close());
   const user = createUser(db, { id: "user-a", homeCurrency: "RSD" });
-  const card = createAccount(db, user.id, { id: "card", name: "Поштанска", currency: "RSD" });
+  const card = createAccount(db, user.id, { id: "card", name: "Дебетовая", currency: "RSD" });
   const add = (id: string, at: string) =>
     recordTransaction(db, user.id, {
       id,

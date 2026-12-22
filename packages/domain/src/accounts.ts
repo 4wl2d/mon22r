@@ -17,6 +17,11 @@ export type Account = {
   readonly currency: CurrencyCode;
   readonly name: string;
   readonly archived: boolean;
+  /**
+   * What the account held before its first entry here, in minor units; below zero for a debt.
+   * Null until somebody states a balance, and then no balance is shown.
+   */
+  readonly openingMinor: number | null;
   readonly createdAt: string;
 };
 
@@ -52,14 +57,20 @@ export function createAccount(input: {
   readonly name: string;
   readonly currency: string;
   readonly archived?: boolean;
+  readonly openingMinor?: number | null;
   readonly createdAt: string;
 }): Account {
+  const openingMinor = input.openingMinor ?? null;
+  if (openingMinor !== null && !Number.isSafeInteger(openingMinor)) {
+    throw new LedgerError("invalid_amount", "Opening balance must be a safe integer");
+  }
   return {
     id: assertId(input.id),
     userId: assertUserId(input.userId),
     name: assertName(input.name),
     currency: assertCurrency(input.currency),
     archived: input.archived ?? false,
+    openingMinor,
     createdAt: canonicalTimestamp(input.createdAt),
   };
 }

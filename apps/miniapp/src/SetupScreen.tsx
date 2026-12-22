@@ -5,18 +5,18 @@ import { errorText, setup } from "./api";
 import { deviceTimeZone, formatUtcOffset } from "./format";
 import { CurrencyChoice, TimeZoneSheet } from "./pickers";
 import { hapticError, hapticSuccess } from "./telegram";
-import { FieldError, Icon } from "./ui";
+import { FieldError, Icon, SwitchRow } from "./ui";
 
 const DEFAULT_ZONE = "Europe/Belgrade";
 
 /**
- * First run: the two things the ledger cannot guess for itself, then the door to the app.
- * The time zone starts from the device's, so most owners only choose a currency.
+ * First run: the one thing the ledger cannot guess is the currency. The time zone starts from the device's
+ * and the first accounts are offered, so for most owners this is two taps.
  */
 export function SetupScreen({ user, onReady }: { user: User | null; onReady: () => void }) {
   const [currency, setCurrency] = useState(user?.homeCurrency ?? "");
   const [timeZone, setTimeZone] = useState(user?.timeZone ?? deviceTimeZone() ?? DEFAULT_ZONE);
-  const [starterAccounts, setStarterAccounts] = useState(false);
+  const [starterAccounts, setStarterAccounts] = useState(true);
   const [pickingZone, setPickingZone] = useState(false);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -42,11 +42,11 @@ export function SetupScreen({ user, onReady }: { user: User | null; onReady: () 
 
   return (
     <section>
-      <p className="wordmark">mon22r</p>
-      <p className="lead">Учёт расходов и доходов. Два вопроса, и можно начинать.</p>
-      <form className="stack" onSubmit={(event) => void submit(event)}>
+      <h1 className="wordmark">mon22r</h1>
+      <p className="lead">Личный учёт денег. Выберите валюту, и можно начинать.</p>
+      <form className="stack wide" onSubmit={(event) => void submit(event)}>
         <CurrencyChoice
-          label="Домашняя валюта — в ней считается итог месяца"
+          label="В какой валюте вы обычно тратите"
           value={currency}
           disabled={saving}
           onChange={(next) => {
@@ -55,7 +55,7 @@ export function SetupScreen({ user, onReady }: { user: User | null; onReady: () 
           }}
         />
         <div className="field">
-          <span className="field-label">Часовой пояс — по нему делятся дни и месяцы</span>
+          <span className="field-label">Часовой пояс</span>
           <div className="card">
             <button type="button" className="row" disabled={saving} onClick={() => setPickingZone(true)}>
               <span className="row-title">{timeZone.replaceAll("_", " ")}</span>
@@ -66,18 +66,15 @@ export function SetupScreen({ user, onReady }: { user: User | null; onReady: () 
             </button>
           </div>
         </div>
-        <label className="card check">
-          <input
-            type="checkbox"
+        <div className="card">
+          <SwitchRow
+            title="Подготовить счета и категории"
+            hint="«Карта», «Наличные» и обычные категории. Всё можно изменить позже."
             checked={starterAccounts}
             disabled={saving}
-            onChange={(event) => setStarterAccounts(event.target.checked)}
+            onChange={setStarterAccounts}
           />
-          <span>
-            Создать стартовые счета
-            <small>Поштанска · RSD, Рубли · RUB и UK · GBP. Названия можно изменить позже.</small>
-          </span>
-        </label>
+        </div>
         <FieldError text={error} />
         <button type="submit" className="button" disabled={saving} aria-busy={saving}>
           {saving ? "Сохраняю…" : "Начать"}

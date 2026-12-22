@@ -47,6 +47,11 @@ export function assertCalendarMonth(month: CalendarMonth): CalendarMonth {
   return { year: month.year, month: month.month };
 }
 
+/** Whole months from the first to the second; negative when the second is earlier. */
+export function monthsBetween(from: CalendarMonth, to: CalendarMonth): number {
+  return (to.year - from.year) * 12 + to.month - from.month;
+}
+
 /** Convert a wall-clock time in an IANA zone to a UTC instant. */
 export function zonedDateTimeToUtc(input: ZonedDateTimeInput): Date {
   const timeZone = assertTimeZone(input.timeZone);

@@ -1,6 +1,7 @@
 import { assertUserId, LedgerError } from "./errors.js";
 import { assertCurrency, assertPositiveMinor, type CurrencyCode } from "./money.js";
-import { assertCalendarMonth, type CalendarMonth, clampDayOfMonth } from "./month.js";
+import { assertCalendarMonth, type CalendarMonth, clampDayOfMonth, monthsBetween } from "./month.js";
+import type { Transaction } from "./transactions.js";
 
 export const EXPECTATION_STATUSES = ["expected", "received", "partial", "skipped"] as const;
 export const PLAN_RECURRENCES = ["monthly", "once"] as const;
@@ -49,6 +50,8 @@ export type InflowMatchInput = {
   readonly amountMinor: number;
   readonly currency: CurrencyCode;
   readonly accountId: string | null;
+  /** Month the money came in. Of several lines that fit equally well, the nearest one is meant. */
+  readonly month?: CalendarMonth;
 };
 
 export type IncomeMatch = {
@@ -161,6 +164,11 @@ export function createIncomeExpectation(input: {
   };
 }
 
+/** Money that can be waited for: a salary, and also what a shop is to give back. */
+export function bringsExpected({ kind }: Pick<Transaction, "kind">): boolean {
+  return kind === "income" || kind === "refund";
+}
+
 /**
  * Match one real inflow to the closest open expectation of a similar amount.
  * Does not create a transaction and does not mutate the inputs.
@@ -178,7 +186,7 @@ export function matchInflowToExpectation(
   }
   const userId = assertUserId(inflow.userId);
   const amountMinor = assertPositiveMinor(inflow.amountMinor);
-  let best: { expectation: IncomeExpectation; diff: number; accountSpecific: boolean } | null = null;
+  let best: Candidate | null = null;
   for (const expectation of expectations) {
     if (expectation.userId !== userId || expectation.currency !== inflow.currency) continue;
     if (expectation.status !== "expected" && expectation.status !== "partial") continue;
@@ -194,6 +202,7 @@ export function matchInflowToExpectation(
       expectation,
       diff,
       accountSpecific: expectation.accountId !== null,
+      distance: inflow.month === undefined ? 0 : distanceFrom(inflow.month, expectation),
     };
     if (best === null || compareCandidates(candidate, best) < 0) best = candidate;
   }
@@ -211,12 +220,23 @@ export function matchInflowToExpectation(
   };
 }
 
-function compareCandidates(
-  left: { diff: number; accountSpecific: boolean; expectation: IncomeExpectation },
-  right: { diff: number; accountSpecific: boolean; expectation: IncomeExpectation },
-): number {
+type Candidate = {
+  readonly expectation: IncomeExpectation;
+  readonly diff: number;
+  readonly accountSpecific: boolean;
+  readonly distance: number;
+};
+
+/** Money is late more often than early, so an earlier line is nearer than a later one. */
+function distanceFrom(month: CalendarMonth, line: CalendarMonth): number {
+  const ahead = monthsBetween(month, line);
+  return ahead > 0 ? 2 * ahead + 1000 : -2 * ahead;
+}
+
+function compareCandidates(left: Candidate, right: Candidate): number {
   if (left.diff !== right.diff) return left.diff - right.diff;
   if (left.accountSpecific !== right.accountSpecific) return left.accountSpecific ? -1 : 1;
+  if (left.distance !== right.distance) return left.distance - right.distance;
   return left.expectation.id < right.expectation.id ? -1 : left.expectation.id > right.expectation.id ? 1 : 0;
 }
 

@@ -34,6 +34,8 @@ export type Transaction = {
   readonly description: string;
   readonly createdAt: string;
   readonly importIdentity: ImportIdentity | null;
+  /** Telegram ID of the person who entered it. Null for rows from before budgets could be shared: the owner's. */
+  readonly createdBy: number | null;
 };
 
 type TransactionBase = {
@@ -47,6 +49,7 @@ type TransactionBase = {
   readonly createdAt?: string;
   readonly categoryId?: string | null;
   readonly importIdentity?: ImportIdentity | null;
+  readonly createdBy?: number | null;
 };
 
 export type CreateTransactionInput =
@@ -73,6 +76,10 @@ export function createTransaction(input: CreateTransactionInput): Transaction {
   const categoryId = input.categoryId ?? null;
   const importIdentity = normalizeImportIdentity(input.importIdentity ?? null);
   const description = input.description ?? "";
+  const createdBy = input.createdBy ?? null;
+  if (createdBy !== null && !Number.isSafeInteger(createdBy)) {
+    throw new LedgerError("invalid_posting", "createdBy must be an integer");
+  }
   if (input.kind === "transfer") {
     if (categoryId !== null) {
       throw new LedgerError("invalid_posting", "A transfer has no category");
@@ -92,6 +99,7 @@ export function createTransaction(input: CreateTransactionInput): Transaction {
       description,
       createdAt,
       importIdentity,
+      createdBy,
     };
   }
   const direction: Direction = input.kind === "expense" ? "outflow" : "inflow";
@@ -112,6 +120,7 @@ export function createTransaction(input: CreateTransactionInput): Transaction {
     description,
     createdAt,
     importIdentity,
+    createdBy,
   };
 }
 
@@ -128,6 +137,7 @@ export function createTransfer(input: {
   readonly outflowId: string;
   readonly inflowId: string;
   readonly transferGroupId: string;
+  readonly createdBy?: number | null;
 }): readonly [Transaction, Transaction] {
   if (input.fromAccountId === input.toAccountId) {
     throw new LedgerError("invalid_posting", "A transfer needs two different accounts");
@@ -142,6 +152,7 @@ export function createTransfer(input: {
     transferGroupId: group,
     categoryId: null,
     importIdentity: null,
+    createdBy: input.createdBy ?? null,
   };
   const outflow = createTransaction({
     ...shared,

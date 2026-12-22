@@ -1,6 +1,7 @@
 import {
   appendTransaction,
   type BankConnector,
+  createIncomeExpectation,
   createIncomePlan,
   createTransaction,
   createTransfer,
@@ -223,6 +224,33 @@ describe("income expectations", () => {
   });
 });
 
+describe("an inflow that fits several income lines", () => {
+  const line = (id: string, year: number, month: number) =>
+    createIncomeExpectation({
+      id,
+      userId: "user-a",
+      year,
+      month,
+      name: "Зарплата",
+      expectedMinor: 100_000,
+      currency: "RSD",
+      dayOfMonth: 5,
+    });
+  const inflow = { id: "tx", userId: "user-a", amountMinor: 100_000, currency: "RSD", accountId: null };
+  const matched = (lines: readonly ReturnType<typeof line>[], month: { year: number; month: number }) =>
+    matchInflowToExpectation(lines, { ...inflow, month })?.expectation.id;
+
+  it("goes to its own month, then to the nearest earlier one, then to a later one", () => {
+    const [october, november, january] = [line("c", 2026, 10), line("b", 2026, 11), line("a", 2027, 1)];
+    const lines = [october, november, january];
+    expect(matched(lines, { year: 2026, month: 11 })).toBe("b");
+    expect(matched(lines, { year: 2026, month: 12 })).toBe("b");
+    expect(matched(lines, { year: 2027, month: 1 })).toBe("a");
+    expect(matched([october, january], { year: 2026, month: 12 })).toBe("c");
+    expect(matched([january], { year: 2026, month: 12 })).toBe("a");
+  });
+});
+
 describe("statement identity", () => {
   it("does not append a second transaction for the same external key", () => {
     const line = {
@@ -301,6 +329,20 @@ describe("home currency estimate", () => {
       usedConversion: true,
     });
   });
+
+  it("takes the newer rate of a pair, whichever way round it is stored", () => {
+    const rate = { denominator: 1, source: "ecb" };
+    const rates = [
+      // Left from the time when RSD was the home currency: nothing refreshes it any more.
+      { ...rate, baseCurrency: "RSD", quoteCurrency: "EUR", numerator: 1, denominator: 100, asOf: "2026-06-01" },
+      { ...rate, baseCurrency: "EUR", quoteCurrency: "RSD", numerator: 200, asOf: "2026-11-10" },
+    ];
+    const parts = [{ minor: 2_000_000, currency: "RSD" }];
+    expect(estimateInHomeCurrency({ parts, homeCurrency: "EUR", rates })).toMatchObject({
+      minor: 10_000,
+      asOf: "2026-11-10",
+    });
+  });
 });
 
 describe("BankConnector", () => {
@@ -314,7 +356,7 @@ describe("BankConnector", () => {
         };
       },
       async listAccounts() {
-        return [{ externalAccountId: "ext", name: "UK", currency: "GBP", mask: "1234" }];
+        return [{ externalAccountId: "ext", name: "Фунты", currency: "GBP", mask: "1234" }];
       },
       async pullSince() {
         return [

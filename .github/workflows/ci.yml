@@ -15,6 +15,8 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# The jobs Validate (Node 22), Validate (Node 24) and Image are required for a merge by exactly these names.
+# Every check is a step of one of them, so none can fail without holding the merge and the release.
 jobs:
   validate:
     name: Validate (Node ${{ matrix.node }})
@@ -24,17 +26,26 @@ jobs:
       fail-fast: false
       matrix:
         node: [22, 24]
+    # What does not depend on the Node version runs once: supply chain and scripts on 22, the browser on 24.
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Review what the pull request adds to the dependencies
+        if: matrix.node == 22 && github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          # Development tools run here and on the maintainer's machine, so they count too.
+          fail-on-scopes: runtime, development
+          show-openssf-scorecard: false
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           run_install: false
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
           cache: pnpm
@@ -43,19 +54,35 @@ jobs:
       - name: Audit production dependencies
         if: matrix.node == 22
         run: pnpm audit --prod --audit-level=high
-      - name: Check formatting and lint
-        run: pnpm check
-      - name: Lint and test the release scripts
+      - name: Lint the workflows and the shell scripts
         if: matrix.node == 22
+        env:
+          # Dependabot does not see this version. The checksum is the one GitHub shows for the release file.
+          VERSION: 1.7.12
+          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 --output actionlint.tar.gz \
+            "https://github.com/rhysd/actionlint/releases/download/v$VERSION/actionlint_${VERSION}_linux_amd64.tar.gz"
+          echo "$SHA256  actionlint.tar.gz" | sha256sum --check
+          tar -xzf actionlint.tar.gz actionlint
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/actionlint"
           shellcheck -x deploy/server/*.sh deploy/ci/*.sh
-          bash deploy/ci/test-server.sh
-      - name: Typecheck source and tests
-        run: pnpm typecheck
-      - name: Test
-        run: pnpm test
-      - name: Build server and Mini App
-        run: pnpm build
+      # Lint, typecheck, tests, and the pipeline's own checks run at the same time, then the build.
+      - name: Verify, as on a developer's machine
+        run: pnpm verify
+      - name: Open every screen of the Mini App in Chrome
+        if: matrix.node == 24
+        run: node deploy/ci/smoke.mjs --screenshots screenshots
+      - name: Keep the screenshots
+        if: matrix.node == 24 && !cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenshots
+          path: screenshots/
+          if-no-files-found: ignore
+          retention-days: 5
 
   image:
     name: Image
@@ -77,52 +104,9 @@ jobs:
           docker run --rm --read-only --tmpfs /tmp --cap-drop ALL --network none "$IMAGE" \
             node apps/server/dist/tools.js selfcheck
           echo "Image size: $(docker image inspect "$IMAGE" --format '{{.Size}}' | numfmt --to=iec)" >> "$GITHUB_STEP_SUMMARY"
-      - name: Boot the image against a stand-in Bot API
-        run: |
-          node deploy/ci/stub-telegram.mjs 8081 stub.log &
-          docker run --detach --name app \
-            --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
-            --add-host host.docker.internal:host-gateway --publish 127.0.0.1:3000:3000 \
-            --env BOT_TOKEN=1000000:pipeline-token-opens-no-real-bot \
-            --env ALLOWED_TELEGRAM_IDS=42 \
-            --env MINI_APP_URL=https://ledger.test \
-            --env TELEGRAM_API_ROOT=http://host.docker.internal:8081 \
-            --env FX_REFRESH=off \
-            --volume app-data:/data --volume app-backups:/backups \
-            "$IMAGE"
-
-          body=""
-          for _ in $(seq 1 60); do
-            body="$(curl -fsS --max-time 2 http://127.0.0.1:3000/healthz || true)"
-            if [[ "$body" == *'"polling":"ok"'* && "$body" == *"\"version\":\"$GITHUB_SHA\""* ]]; then break; fi
-            sleep 1
-          done
-          echo "healthz: $body"
-          if [[ "$body" != *'"ok":true'* || "$body" != *'"polling":"ok"'* || "$body" != *"\"version\":\"$GITHUB_SHA\""* ]]; then
-            docker logs app
-            exit 1
-          fi
-
-          # The bot answered the queued /start, the page is served with its security policy, and the API is closed.
-          for _ in $(seq 1 20); do grep -q '^sendMessage' stub.log && break; sleep 0.5; done
-          grep -q '^sendMessage' stub.log
-          curl -fsSI http://127.0.0.1:3000/ | grep -qi '^content-security-policy:'
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/me)" = "401"
-
-          # The image's own health probe agrees.
-          status=""
-          for _ in $(seq 1 45); do
-            status="$(docker inspect app --format '{{.State.Health.Status}}')"
-            [[ "$status" == "healthy" ]] && break
-            sleep 1
-          done
-          test "$status" = "healthy"
-
-          # SIGTERM ends it cleanly, with the handled update confirmed to the Bot API.
-          docker stop -t 15 app
-          test "$(docker inspect app --format '{{.State.ExitCode}}')" = "0"
-          docker logs app 2>&1 | grep -q '"message":"stopped"'
-          tail -n 1 stub.log | grep -q 'getUpdates offset=2'
+      # Two people keep a shared ledger through the real container: entries, an invitation, a crash, a release.
+      - name: Live through the scenario against a stand-in Bot API
+        run: node deploy/ci/scenario.mjs --image "$IMAGE" --version "$GITHUB_SHA"
       - name: Check the stack definition and the proxy configuration
         run: |
           touch deploy/.env
@@ -146,14 +130,38 @@ jobs:
           retention-days: ${{ github.ref == 'refs/heads/main' && 14 || 3 }}
           compression-level: 0
 
+  # Nothing waits for this but the release, and only a clear "no" holds one back.
+  changes:
+    name: Decide on a release
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      release: ${{ steps.decide.outputs.release }}
+    steps:
+      - name: Check out the history and the release tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare with the last release
+        id: decide
+        run: deploy/ci/release-needed.sh >> "$GITHUB_OUTPUT" 2>> "$GITHUB_STEP_SUMMARY"
+
   deploy:
     name: Release to production
-    needs: [validate, image]
+    needs: [validate, image, changes]
     # Only what passed every gate on main is released, and only once the server has been prepared.
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    # A manual run always releases: a person asked for it.
+    if: >-
+      !cancelled() && needs.validate.result == 'success' && needs.image.result == 'success' &&
+      (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && needs.changes.outputs.release != 'false')) &&
+      github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: production
+    outputs:
+      released: ${{ steps.release.outputs.released }}
     # Releases run one at a time and are never interrupted. A newer one waits for the one in progress.
     concurrency:
       group: production
@@ -185,6 +193,7 @@ jobs:
         if: steps.current.outputs.deploy == 'true'
         run: cd release && sha256sum --check image.sha256
       - name: Release
+        id: release
         if: steps.current.outputs.deploy == 'true'
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
@@ -201,8 +210,33 @@ jobs:
           incoming="/opt/mon22r/incoming/$GITHUB_SHA"
           trap 'ssh "${ssh_options[@]}" "$target" "rm -rf $incoming" || true; rm -f ~/.ssh/deploy_key' EXIT
 
+          # The commit and the directory are filled in here, before the command goes to the server.
+          # shellcheck disable=SC2029
           ssh "${ssh_options[@]}" "$target" "mkdir -p $incoming"
           scp "${ssh_options[@]}" release/image.tar.gz release/image.sha256 deploy/compose.yml deploy/Caddyfile \
             deploy/server/*.sh "$target:$incoming/"
+          # shellcheck disable=SC2029
           ssh "${ssh_options[@]}" "$target" "bash $incoming/deploy.sh $GITHUB_SHA $incoming"
+          echo "released=true" >> "$GITHUB_OUTPUT"
           echo "Released \`${GITHUB_SHA:0:7}\`." >> "$GITHUB_STEP_SUMMARY"
+
+  # The tag marks what went live. The next push is compared with it, so it is only created after a good release.
+  publish:
+    name: Publish the release notes
+    needs: deploy
+    if: ${{ !cancelled() && needs.deploy.outputs.released == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the history and the release tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Tag the commit and list what changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: deploy/ci/publish-release.sh >> "$GITHUB_STEP_SUMMARY"

@@ -83,6 +83,16 @@ export function parseAmount(input: string, fallbackCurrency?: CurrencyCode): Par
   };
 }
 
+/** Largest single amount somebody can enter. Hundreds of such amounts still add up exactly in a JavaScript number. */
+export const MAX_AMOUNT_MINOR = 10_000_000_000_000;
+
+/** For an amount on its way into the ledger. What is stored already is read whatever its size. */
+export function assertEnteredMinor(minor: number): number {
+  assertPositiveMinor(minor);
+  if (minor > MAX_AMOUNT_MINOR) throw new LedgerError("invalid_amount", "Amount is too large");
+  return minor;
+}
+
 export function assertPositiveMinor(minor: number): number {
   assertSafeInteger(minor, "invalid_amount");
   if (minor <= 0) {
@@ -127,7 +137,8 @@ function peelCurrency(input: string): { numeric: string; currency: CurrencyCode 
 }
 
 function currencyFromToken(token: string): CurrencyCode {
-  const mapped = NAMED_CURRENCIES[token.toLowerCase()];
+  const name = token.toLowerCase();
+  const mapped = Object.hasOwn(NAMED_CURRENCIES, name) ? NAMED_CURRENCIES[name] : undefined;
   if (mapped !== undefined) return mapped;
   const code = token.toUpperCase();
   if (/^[A-Z]{3}$/.test(code) && isKnownCurrency(code)) return code;
@@ -163,7 +174,8 @@ function majorFractionDigits(compact: string, exponent: number): string {
     if (major.includes(",") || major.includes(".") || fraction.includes(",") || fraction.includes(".")) {
       throw new LedgerError("invalid_amount", `Cannot parse amount "${compact}"`);
     }
-  } else if (/^\d{1,3}([.,])\d{3}(?:\1\d{3})*$/.test(compact)) {
+  } else if (/^[1-9]\d{0,2}([.,])\d{3}(?:\1\d{3})*$/.test(compact)) {
+    // Thousands never start with a zero: `0.500` is a half.
     major = compact.replaceAll(/[.,]/g, "");
     fraction = "";
   } else if (comma !== -1 || dot !== -1) {
@@ -180,8 +192,8 @@ function majorFractionDigits(compact: string, exponent: number): string {
   if (!/^\d+$/.test(major) || (fraction.length > 0 && !/^\d+$/.test(fraction))) {
     throw new LedgerError("invalid_amount", `Cannot parse amount "${compact}"`);
   }
-  if (fraction.length > exponent) {
+  if (/[1-9]/.test(fraction.slice(exponent))) {
     throw new LedgerError("invalid_amount", "Amount has more decimal places than the currency allows");
   }
-  return `${major}${fraction.padEnd(exponent, "0")}`.replace(/^0+(?=\d)/, "");
+  return `${major}${fraction.slice(0, exponent).padEnd(exponent, "0")}`.replace(/^0+(?=\d)/, "");
 }

@@ -1,7 +1,28 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { createAccount, createUser, listFxRates, migrate, openDatabase, recordTransaction } from "@mon22r/db";
+import {
+  acceptInvite,
+  claimUpdate,
+  correctTransaction,
+  createAccount,
+  createCategory,
+  createIncomePlan,
+  createInvite,
+  createRegularPayment,
+  createUser,
+  deleteTransaction,
+  insertImportPreview,
+  linkMessage,
+  listFxRates,
+  migrate,
+  openDatabase,
+  readMessageLinks,
+  recordTransaction,
+  setAccountBalance,
+  setCategoryLimit,
+  updatePerson,
+} from "@mon22r/db";
 import { describe, expect, it } from "vitest";
 
 import { listBackupNames } from "../src/backup.js";
@@ -19,8 +40,8 @@ function setup(overrides?: Partial<JobsInput>) {
   const directory = scratchDirectory();
   const db = openDatabase(join(directory, "mon22r.sqlite"));
   migrate(db);
-  const user = createUser(db, { id: "user-a", homeCurrency: "EUR", timeZone: "Europe/Belgrade" });
-  const card = createAccount(db, user.id, { id: "card", name: "Поштанска", currency: "RSD" });
+  const user = createUser(db, { id: "user-a", telegramId: 7, homeCurrency: "EUR", timeZone: "Europe/Belgrade" });
+  const card = createAccount(db, user.id, { id: "card", name: "Дебетовая", currency: "RSD" });
   let clock = start.getTime();
   const runtime = createRuntime("test", () => clock);
   runtime.lastPollAt = clock;
@@ -34,6 +55,7 @@ function setup(overrides?: Partial<JobsInput>) {
     runtime,
     backupDir: join(directory, "backups"),
     backupKeep: 2,
+    ownerChatId: 42,
     backupChatId: 42,
     fxRefresh: true,
     api: {
@@ -133,11 +155,73 @@ describe("background jobs", () => {
     expect(world.sent).toHaveLength(2);
   });
 
-  it("reports a failed backup to the owner and tries again later", async () => {
+  it("sends the weekly copy after any change in the ledger, not only after new entries", async () => {
+    const world = setup();
+    const { db, user } = world;
+    const { transaction } = world.spend("a");
+    const food = createCategory(db, user.id, { name: "Еда" });
+    const monthly = {
+      amountMinor: 1_000_000,
+      currency: "RSD",
+      dayOfMonth: 5,
+      startYear: 2026,
+      startMonth: 11,
+    } as const;
+    const copies = async () => {
+      world.advance(8 * DAY);
+      await world.jobs.tick();
+      return world.sent.length;
+    };
+    expect(await copies()).toBe(1);
+    const changes = [
+      () => correctTransaction(db, user.id, transaction.id, { amountMinor: 50_000 }),
+      () => setAccountBalance(db, user.id, "card", 4_520_000),
+      () => setCategoryLimit(db, user.id, { categoryId: food.id, currency: "RSD", amountMinor: 3_000_000 }),
+      () => createRegularPayment(db, user.id, { name: "Аренда", ...monthly }),
+      () => createIncomePlan(db, user.id, { name: "Зарплата", recurrence: "monthly", ...monthly }),
+      () => acceptInvite(db, createInvite(db, user.id, 7).token, { telegramId: 8, name: "Боря" }),
+      () => deleteTransaction(db, user.id, transaction.id),
+    ];
+    for (const [index, change] of changes.entries()) {
+      change();
+      expect(await copies(), String(change)).toBe(index + 2);
+    }
+  });
+
+  it("does not send a copy for what the service writes by itself", async () => {
+    const world = setup({ allowed: new Set([7]) });
+    const { db, user } = world;
+    const { transaction } = world.spend("a");
+    const monthly = {
+      amountMinor: 1_000_000,
+      currency: "RSD",
+      dayOfMonth: 31,
+      startYear: 2026,
+      startMonth: 11,
+    } as const;
+    createRegularPayment(db, user.id, { name: "Аренда", ...monthly });
+    createIncomePlan(db, user.id, { name: "Зарплата", recurrence: "monthly", remind: true, ...monthly });
+    updatePerson(db, 7, { reminderMinute: 1200, weeklyDigest: true });
+    // Five weeks of evenings: both are due once, every Monday has its digest, and every day its rates.
+    world.advance(16 * 3_600_000);
+    for (let day = 0; day < 35; day += 1) {
+      await world.jobs.tick();
+      claimUpdate(db, day);
+      world.advance(DAY);
+    }
+    linkMessage(db, { chatId: 7, messageId: 1 }, "reply", [transaction.id]);
+    insertImportPreview(db, user.id, { source: "bank", accountId: null, linesJson: "[]" });
+    await world.jobs.tick();
+    const reminders = world.sent.filter((call) => call.method === "sendMessage").map((call) => call.text ?? "");
+    for (const about of ["Аренда", "Зарплата"]) expect(reminders.some((line) => line.includes(about))).toBe(true);
+    expect(world.sent.filter((call) => call.method === "sendDocument")).toHaveLength(1);
+  });
+
+  it("reports a failed backup to the owner, also when copies stay on the server, and tries again later", async () => {
     // A regular file where the backup directory should be: creating the directory fails on every platform.
     const blocked = join(scratchDirectory(), "not-a-directory");
     writeFileSync(blocked, "");
-    const world = setup({ backupDir: blocked });
+    const world = setup({ backupDir: blocked, backupChatId: null });
     await world.jobs.tick();
     expect(world.sent).toEqual([{ method: "sendMessage", chatId: 42, text: text.backupFailed }]);
     expect(world.lines.some((line) => line.level === "error" && line.message === "backup failed")).toBe(true);
@@ -211,17 +295,62 @@ describe("background jobs", () => {
 
   it("keeps watching the poll loop while a slow job is still running", async () => {
     let release: () => void = () => undefined;
+    let started: () => void = () => undefined;
+    const requested = new Promise<void>((resolve) => (started = resolve));
     const world = setup({
       // A rate request that does not come back for a long time.
-      fetch: () => new Promise<Response>((resolve) => (release = () => resolve(new Response("late", { status: 503 })))),
+      fetch: () =>
+        new Promise<Response>((resolve) => {
+          release = () => resolve(new Response("late", { status: 503 }));
+          started();
+        }),
     });
     const slow = world.jobs.tick();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await requested;
     world.freezePolling(POLL_STALE_MS + 1000);
     await world.jobs.tick();
     expect(world.stalled).toEqual(["stalled"]);
     release();
     await slow;
+  });
+
+  it("sends reminders on its ticks, once, and only when told who is served", async () => {
+    const world = setup({ allowed: new Set([7]) });
+    createRegularPayment(world.db, world.user.id, {
+      name: "Аренда",
+      amountMinor: 4_500_000,
+      currency: "RSD",
+      dayOfMonth: 12,
+      startYear: 2026,
+      startMonth: 11,
+    });
+    await world.jobs.tick();
+    expect(world.sent.filter((call) => call.method === "sendMessage")).toEqual([]);
+    // 13:00 in Belgrade.
+    world.advance(9 * 3_600_000);
+    await world.jobs.tick();
+    world.advance(60_000);
+    await world.jobs.tick();
+    const reminders = world.sent.filter((call) => call.method === "sendMessage");
+    expect(reminders).toHaveLength(1);
+    expect(reminders[0]).toMatchObject({ chatId: 7, text: expect.stringContaining("Аренда") });
+  });
+
+  it("forgets which entry a message was about after ninety days", async () => {
+    const world = setup();
+    const { transaction } = world.spend("a");
+    const old = { chatId: 7, messageId: 1 };
+    const recent = { chatId: 7, messageId: 2 };
+    linkMessage(world.db, old, "reply", [transaction.id], new Date(start.getTime() - 91 * DAY));
+    linkMessage(world.db, recent, "reply", [transaction.id], new Date(start.getTime() - 89 * DAY));
+    await world.jobs.tick();
+    expect(readMessageLinks(world.db, old)).toEqual([]);
+    expect(readMessageLinks(world.db, recent)).toHaveLength(1);
+    expect(world.lines).toContainEqual({
+      level: "info",
+      message: "cleanup",
+      fields: { handledUpdates: 0, importPreviews: 0, messageLinks: 1 },
+    });
   });
 
   it("asks for a restart when polling has stalled, and does no other work first", async () => {

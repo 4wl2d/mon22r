@@ -17,8 +17,13 @@ import {
 import { isTransaction, totalsByCurrency } from "@mon22r/domain";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { applyPhrase, findAccountByName, offerFor } from "../src/capture.js";
-import { createStarterAccounts } from "../src/starter.js";
+import { applyMessage, applyPhrase, offerFor, readingContext } from "../src/capture.js";
+import { readMessage } from "../src/phrases.js";
+import { takeBack } from "../src/settings.js";
+import type { Actor } from "../src/view.js";
+import { findAccountByName } from "../src/wallet.js";
+import { createWallet } from "./helpers.js";
+import { expectQuick } from "./quick.js";
 
 const open: Mon22rDb[] = [];
 const now = new Date("2026-11-12T10:00:00.000Z");
@@ -37,7 +42,7 @@ afterEach(() => {
 
 function readyUser(db: Mon22rDb) {
   const user = createUser(db, { id: "user-a", telegramId: 1, homeCurrency: "RSD", timeZone: "Europe/Belgrade" });
-  createStarterAccounts(db, user.id);
+  createWallet(db, user.id);
   return user;
 }
 
@@ -74,17 +79,17 @@ describe("capture", () => {
     const coffee = applyPhrase(db, user, "кофе 350", now);
     expect(coffee).toMatchObject({
       type: "saved",
-      account: { name: "Поштанска", currency: "RSD" },
+      account: { name: "Дебетовая", currency: "RSD" },
       transaction: { kind: "expense", amountMinor: 35_000, currency: "RSD", categoryId: null, description: "кофе" },
     });
     const pounds = applyPhrase(db, user, "кофе 4.50 gbp", now);
     expect(pounds).toMatchObject({
       type: "saved",
-      account: { name: "UK", currency: "GBP" },
+      account: { name: "Фунты", currency: "GBP" },
       transaction: { kind: "expense", amountMinor: 450, currency: "GBP", categoryId: null },
     });
     expect(applyPhrase(db, user, "кофе 5 usd", now)).toEqual({ type: "no_account", currency: "USD" });
-    expect(applyPhrase(db, user, "просто текст", now)).toEqual({ type: "unparsed" });
+    expect(applyPhrase(db, user, "???", now)).toEqual({ type: "unparsed" });
   });
 
   it("books a bare amount on the default account, in that account's currency", () => {
@@ -211,6 +216,21 @@ describe("capture", () => {
     expect(listTransactions(db, user.id)).toEqual([]);
   });
 
+  it("writes a hundred plans of one message and takes them back at once", () => {
+    const text = "жду\n350\n".repeat(100);
+    expectQuick(() => {
+      const db = database();
+      const user = readyUser(db);
+      const actor: Actor = { telegramId: 1, role: "owner", user };
+      const active = () => listIncomePlans(db, user.id).filter((plan) => plan.active);
+      const applied = applyMessage(db, actor, readMessage(text, readingContext(db, actor, now)), now);
+      expect(active()).toHaveLength(100);
+      const changes = applied.type === "applied" ? applied.outcomes.flatMap((outcome) => outcome.changes ?? []) : [];
+      expect(takeBack(db, user.id, changes)).toMatchObject({ kept: [], left: [] });
+      expect(active()).toEqual([]);
+    });
+  });
+
   it("offers to close a matching plan line and does not close it by itself", () => {
     const db = database();
     const user = readyUser(db);
@@ -218,11 +238,11 @@ describe("capture", () => {
     const income = applyPhrase(db, user, "+зп 180000", now);
     expect(income).toMatchObject({ type: "saved", transaction: { kind: "income", amountMinor: 18_000_000 } });
     if (income.type !== "saved") return;
-    expect(offerFor(db, user.id, income.transaction)).toMatchObject({ name: "зп" });
+    expect(offerFor(db, user, income.transaction)).toMatchObject({ name: "зп" });
     expect(listIncomeExpectations(db, user.id, { year: 2026, month: 12 })[0]?.status).toBe("expected");
     const closed = matchInflowAndSave(db, user.id, income.transaction.id);
     expect(closed?.status).toBe("received");
-    expect(offerFor(db, user.id, income.transaction)).toBeNull();
+    expect(offerFor(db, user, income.transaction)).toBeNull();
     expect(listTransactions(db, user.id).map((transaction) => transaction.kind)).toEqual(["income"]);
   });
 
@@ -230,7 +250,7 @@ describe("capture", () => {
     const db = database();
     const user = readyUser(db);
     const food = createCategory(db, user.id, { name: "еда" });
-    const card = createAccount(db, user.id, { name: "Поштанска extra", currency: "RSD" });
+    const card = createAccount(db, user.id, { name: "Дебетовая extra", currency: "RSD" });
     recordTransaction(db, user.id, {
       accountId: card.id,
       kind: "expense",
@@ -278,11 +298,23 @@ describe("capture", () => {
       from: { id: "euro" },
       to: { id: "personal" },
     });
+    // Money for the usual account of a currency may come from either of the two others.
     expect(applyPhrase(db, user, "перевод 500 rsd на карта", now)).toMatchObject({
+      type: "same_account",
+      side: "source",
+      account: { id: "starter" },
+    });
+    expect(applyPhrase(db, user, "перевод 500 rsd с личная на карта", now)).toMatchObject({
       type: "transfer",
+      from: { id: "personal" },
       to: { id: "starter" },
     });
-    expect(applyPhrase(db, user, "перевод 500 rsd на сбер", now)).toEqual({ type: "unknown_account", name: "сбер" });
+    expect(applyPhrase(db, user, "перевод 500 rsd на сбер", now)).toEqual({
+      type: "unknown_account",
+      name: "сбер",
+      side: "destination",
+      currency: "RSD",
+    });
     expect(applyPhrase(db, user, "перевод 500 rsd с личная на личная", now)).toMatchObject({ type: "unknown_account" });
     expect(listTransactions(db, user.id).filter((row) => row.kind === "transfer")).toHaveLength(6);
   });

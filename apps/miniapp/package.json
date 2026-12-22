@@ -9,18 +9,18 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@fontsource/fraunces": "^5.2.8",
-    "@fontsource/ibm-plex-sans": "^5.2.6",
+    "@fontsource/fraunces": "^5.3.2",
+    "@fontsource/ibm-plex-sans": "^5.3.1",
     "@mon22r/domain": "workspace:*",
     "@tma.js/sdk": "^3.3.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },
   "devDependencies": {
-    "@types/react": "^19.1.0",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.1.0",
-    "@vitejs/plugin-react": "^4.7.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "typescript": "^5.9.3",
-    "vite": "^8.3.8"
+    "vite": "^8.4.3"
   }
 }

@@ -20,7 +20,7 @@ All settings are environment variables, kept in one `.env` file on the server (m
 | Variable | Required | Meaning |
 | --- | --- | --- |
 | `BOT_TOKEN` | yes | Token from BotFather. Used for polling and for checking Mini App launch data. |
-| `ALLOWED_TELEGRAM_IDS` | yes | Comma-separated numeric IDs. The first one is the owner: it receives alerts and backup copies. An empty value admits nobody. |
+| `ALLOWED_TELEGRAM_IDS` | yes | Comma-separated numeric IDs of people who may have a ledger of their own. The first one receives alerts and backup copies. An empty value admits nobody. People invited into a ledger from the bot are not listed here. |
 | `MINI_APP_URL` | yes | Public `https://` address of the Mini App. |
 | `DOMAIN` | yes on the server | Host name Caddy serves and obtains a certificate for. Must match `MINI_APP_URL`. |
 | `DATABASE_PATH` | no | SQLite file. Default `./data/mon22r.sqlite`; the stack sets `/data/mon22r.sqlite`. |
@@ -38,9 +38,10 @@ The token is a credential: it lives only in `.env` on the server. The pipeline d
 
 1. Create a bot with `/newbot` in BotFather and put the token in `BOT_TOKEN`.
 2. Put your numeric ID in `ALLOWED_TELEGRAM_IDS`. A username is not an ID.
-3. Start the service (below), open a private chat with the bot, and send `/start`. It asks for the home currency, the time zone, and whether to create starter accounts.
+3. Start the service (below), open a private chat with the bot, and send `/start`. It asks for the home currency, the time zone, and whether to create starter accounts and categories.
+4. To share the ledger, send `/invite` to the bot and pass the link on. The other person needs nothing but Telegram.
 
-On every start the service sets the bot's menu button to `MINI_APP_URL` and its command list to `/month`, `/undo`, `/help`. Nothing needs to be configured in BotFather for that.
+On every start the service sets the bot's menu button to `MINI_APP_URL`, its command list, and its description. Nothing needs to be configured in BotFather for that.
 
 Run exactly one instance per token. Two processes polling the same bot make Telegram refuse one of them, which the service treats as fatal and reports.
 
@@ -76,7 +77,7 @@ The database lives in the Docker volume `mon22r_sqlite`, certificates in `mon22r
 
 ## Releases from the pipeline
 
-Every push to `main` that passes all checks is released automatically. One-time wiring:
+A push to `main` that changes what runs in production is released automatically once all checks pass; changes to docs, tests or the pipeline alone [are not](OPERATIONS.md#releases). One-time wiring:
 
 1. Create a key pair for the pipeline and authorize its public half on the server:
 
@@ -123,13 +124,17 @@ ssh <user>@<server> "bash /opt/mon22r/incoming/$sha/deploy.sh $sha /opt/mon22r/i
 ```sh
 corepack enable
 pnpm install --frozen-lockfile
-pnpm verify            # format and lint, typecheck, tests, builds: the same gates as the pipeline
+pnpm verify            # format and lint, typecheck, tests, builds
 pnpm format            # apply formatting and safe lint fixes
 pnpm preview           # build, then serve the Mini App on a throwaway ledger
+pnpm scenario          # build, then two made-up people use the application through a stand-in Bot API
+pnpm smoke             # build, then every screen of the Mini App in Chrome
 pnpm bench             # server timings on a synthetic ledger of 10 000 entries
 ```
 
-`pnpm preview` prints an address that carries launch data signed with a made-up token, the way Telegram passes it. No bot runs and no real data is involved. `node apps/server/scripts/preview.mjs --empty` shows a ledger with accounts only, `--fresh` the first-run setup.
+The pipeline requires `verify`, `scenario` and `smoke`, and also audits the dependencies and lints the workflows and the shell scripts.
+
+`pnpm preview` prints an address that carries launch data signed with a made-up token, the way Telegram passes it. No bot runs and no real data is involved. `node apps/server/scripts/preview.mjs --empty` shows a ledger with accounts only, `--fresh` the first-run setup, `--member` the ledger as an invited person sees it.
 
 To run the whole service locally, give it its own bot token, never the production one: two instances on one token knock each other out.
 

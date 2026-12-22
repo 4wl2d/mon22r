@@ -1,0 +1,22 @@
+name: Labels
+
+# Labels a pull request by the files it changes. The release notes are grouped by these labels.
+# pull_request_target gives the token the right to label, for pull requests from forks and Dependabot too.
+# That is safe only because nothing from the pull request is checked out or run: the action reads the list of
+# changed files and the rules in .github/labeler.yml on main. Keep it that way.
+on:
+  pull_request_target:
+
+permissions: {}
+
+jobs:
+  label:
+    name: Label by changed files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Apply the rules
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0

@@ -1,40 +1,47 @@
 name: Bug report
-description: Report a reproducible problem using synthetic data.
+description: Something was recorded wrong, understood wrong, or does not work.
 title: "bug: "
 labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        This issue is public. Do not include bot tokens, Telegram init data, real financial records, bank statements or private server details. Use private vulnerability reporting for security issues.
-  - type: textarea
-    id: problem
+        This issue is public. Replace amounts, names and accounts with made-up ones, and leave out bot tokens, Telegram IDs, invitation links, statements and server addresses. Security problems go to private vulnerability reporting.
+  - type: dropdown
+    id: place
     attributes:
-      label: What happened?
-      description: Include expected behavior and actual behavior.
+      label: Where did it happen?
+      options:
+        - A message to the bot
+        - The Mini App
+        - A shared ledger or an invitation
+        - Import of a statement
+        - The server, a release or a backup
     validations:
       required: true
   - type: textarea
-    id: reproduce
+    id: steps
     attributes:
-      label: Steps to reproduce
-      description: Provide minimal steps with fabricated data.
+      label: What did you write or press?
+      description: The exact message is best, with a made-up amount. For the server, the command.
+      placeholder: "вчера такси 1200 с карты"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened, and what did you expect?
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: Commit or version
-      placeholder: Commit SHA or tag
+      label: Version
+      description: Shown at the bottom of the Mini App's settings and by /healthz.
     validations:
       required: true
-  - type: input
-    id: environment
-    attributes:
-      label: Environment
-      description: Node.js, OS, Docker and Telegram client versions where relevant.
   - type: textarea
     id: evidence
     attributes:
-      label: Sanitized logs or screenshots
-      description: Remove credentials, account details, private hostnames and personal transactions.
+      label: Log lines, screenshots, environment
+      description: The Telegram client, or Node.js and Docker versions, where relevant. Check that nothing private is visible.

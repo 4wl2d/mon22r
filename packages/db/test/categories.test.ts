@@ -33,7 +33,7 @@ function seeded() {
   open.push(db);
   const user = createUser(db, { id: "user-a", homeCurrency: "RSD" });
   const other = createUser(db, { id: "user-b", homeCurrency: "RSD" });
-  const card = createAccount(db, user.id, { id: "card", name: "Поштанска", currency: "RSD" });
+  const card = createAccount(db, user.id, { id: "card", name: "Дебетовая", currency: "RSD" });
   const cash = createAccount(db, user.id, { id: "cash", name: "Наличные", currency: "RSD" });
   const food = createCategory(db, user.id, { id: "food", name: "Еда" });
   const cafe = createCategory(db, user.id, { id: "cafe", name: "Кафе" });

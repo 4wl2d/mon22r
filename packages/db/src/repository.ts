@@ -3,11 +3,13 @@ import {
   type Account,
   assertAccountCurrency,
   assertCurrency,
+  assertEnteredMinor,
   assertFxRate,
   assertOwnedAccount,
   assertOwnedCategory,
   assertTimeZone,
   assertUserId,
+  bringsExpected,
   createAccount as buildAccount,
   createCategory as buildCategory,
   createIncomeExpectation as buildIncomeExpectation,
@@ -32,6 +34,7 @@ import {
   noteKey,
   type PlanRecurrence,
   type Transaction,
+  type TransactionKind,
   type User,
 } from "@mon22r/domain";
 import { and, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
@@ -45,6 +48,8 @@ import {
   importPreviews,
   incomeExpectations,
   incomePlans,
+  people,
+  regularPayments,
   statementProfiles,
   transactions,
   users,
@@ -62,6 +67,8 @@ export type RecordTransactionInput = {
   readonly description?: string;
   readonly createdAt?: string;
   readonly importIdentity?: ImportIdentity | null;
+  /** Telegram ID of the author. */
+  readonly createdBy?: number | null;
 };
 
 export type RecordTransactionResult = {
@@ -73,6 +80,13 @@ export type RecordTransactionResult = {
 export type ListTransactionsFilter = {
   readonly fromInclusive?: string;
   readonly toExclusive?: string;
+  /** Every word must occur in the note, whatever the case. */
+  readonly text?: string;
+  /** Null lists what has no category. */
+  readonly categoryId?: string | null;
+  readonly accountId?: string;
+  readonly kinds?: readonly TransactionKind[];
+  readonly limit?: number;
 };
 
 export type IncomePlanPatch = {
@@ -81,6 +95,9 @@ export type IncomePlanPatch = {
   readonly currency?: CurrencyCode;
   readonly dayOfMonth?: number;
   readonly accountId?: string | null;
+  /** First month it is expected in. */
+  readonly startYear?: number;
+  readonly startMonth?: number;
   readonly remind?: boolean;
   readonly active?: boolean;
 };
@@ -89,6 +106,7 @@ export type IncomeExpectationPatch = {
   readonly name?: string;
   readonly expectedMinor?: number;
   readonly receivedMinor?: number;
+  readonly currency?: CurrencyCode;
   readonly accountId?: string | null;
   readonly dayOfMonth?: number;
   readonly status?: ExpectationStatus;
@@ -130,6 +148,16 @@ export function createUser(
   return user;
 }
 
+/** Every ledger. Only the ids, so that one row that cannot be read does not hide the others. */
+export function listUserIds(db: Mon22rDb): readonly string[] {
+  return db.orm
+    .select({ id: users.id })
+    .from(users)
+    .orderBy(users.createdAt, users.id)
+    .all()
+    .map(({ id }) => id);
+}
+
 /** Lookup by the user's own id. */
 export function getUser(db: Mon22rDb, userId: string): User | null {
   const owner = assertUserId(userId);
@@ -157,6 +185,7 @@ export function createAccount(
     readonly name: string;
     readonly currency: string;
     readonly archived?: boolean;
+    readonly openingMinor?: number | null;
     readonly createdAt?: string;
   },
 ): Account {
@@ -168,6 +197,7 @@ export function createAccount(
     name: input.name,
     currency: input.currency,
     archived: input.archived ?? false,
+    openingMinor: input.openingMinor ?? null,
     createdAt: input.createdAt ?? new Date().toISOString(),
   });
   db.orm
@@ -178,6 +208,7 @@ export function createAccount(
       name: account.name,
       currency: account.currency,
       archived: account.archived ? 1 : 0,
+      openingMinor: account.openingMinor,
       createdAt: account.createdAt,
     })
     .run();
@@ -222,7 +253,10 @@ export function createCategory(
       })
       .run();
   } catch (error) {
-    if (isUniqueConstraint(error)) throw new LedgerError("conflict", "Category name already exists");
+    // An id that is taken says nothing about the name.
+    if (isUniqueConstraint(error) && !isTakenId(error)) {
+      throw new LedgerError("conflict", "Category name already exists");
+    }
     throw error;
   }
   return category;
@@ -243,6 +277,7 @@ export function listCategories(db: Mon22rDb, userId: string): readonly Category[
  * Insert one transaction for this user.
  * The same (userId, source, externalKey) returns the original transaction and does not insert another.
  * `source` must stay stable per statement profile, otherwise a repeated file will not match.
+ * An `id` chosen by the caller works the same way: sending it twice records once.
  */
 export function recordTransaction(
   db: Mon22rDb,
@@ -251,6 +286,10 @@ export function recordTransaction(
 ): RecordTransactionResult {
   const owner = assertUserId(userId);
   const apply = db.sqlite.transaction(() => {
+    if (input.id !== undefined) {
+      const existing = getTransaction(db, owner, input.id);
+      if (existing !== null) return { status: "duplicate" as const, transaction: existing };
+    }
     if (input.importIdentity) {
       const existing = findTransactionByImportKey(
         db,
@@ -260,6 +299,8 @@ export function recordTransaction(
       );
       if (existing) return { status: "duplicate" as const, transaction: existing };
     }
+    // A bank statement is taken as it is.
+    if (!input.importIdentity) assertEnteredMinor(input.amountMinor);
     const account = requireAccount(db, owner, input.accountId);
     assertAccountCurrency(account, assertCurrency(input.currency));
     if (input.categoryId != null) requireCategory(db, owner, input.categoryId);
@@ -302,10 +343,17 @@ export function recordTransfer(
     readonly outflowId?: string;
     readonly inflowId?: string;
     readonly transferGroupId?: string;
+    readonly createdBy?: number | null;
   },
 ): readonly [Transaction, Transaction] {
   const owner = assertUserId(userId);
-  const apply = db.sqlite.transaction(() => {
+  const apply = db.sqlite.transaction((): readonly [Transaction, Transaction] => {
+    if (input.outflowId !== undefined) {
+      const existing = getTransferLegs(db, owner, input.outflowId);
+      if (existing !== null) return existing;
+    }
+    assertEnteredMinor(input.from.minor);
+    assertEnteredMinor(input.to.minor);
     const fromAccount = requireAccount(db, owner, input.fromAccountId);
     const toAccount = requireAccount(db, owner, input.toAccountId);
     assertAccountCurrency(fromAccount, assertCurrency(input.from.currency));
@@ -322,6 +370,7 @@ export function recordTransfer(
       outflowId: input.outflowId ?? randomUUID(),
       inflowId: input.inflowId ?? randomUUID(),
       transferGroupId: input.transferGroupId ?? randomUUID(),
+      createdBy: input.createdBy ?? null,
     });
     insertTransaction(db, pair[0]);
     insertTransaction(db, pair[1]);
@@ -341,6 +390,27 @@ export function getTransaction(db: Mon22rDb, userId: string, id: string): Transa
   return toTransaction(row, loadIdentity(db, owner, row.id));
 }
 
+/** True when the entry is in some ledger. A person who moved between ledgers still sees buttons of the other one. */
+export function transactionExists(db: Mon22rDb, id: string): boolean {
+  return db.orm.select({ id: transactions.id }).from(transactions).where(eq(transactions.id, id)).get() !== undefined;
+}
+
+/** Both legs of the transfer this row belongs to, money out first. Null when it is not a transfer. */
+export function getTransferLegs(db: Mon22rDb, userId: string, id: string): readonly [Transaction, Transaction] | null {
+  const owner = assertUserId(userId);
+  const row = getTransaction(db, owner, id);
+  if (row === null || row.transferGroupId === null) return null;
+  const legs = db.orm
+    .select()
+    .from(transactions)
+    .where(and(eq(transactions.userId, owner), eq(transactions.transferGroupId, row.transferGroupId)))
+    .all()
+    .map((item) => toTransaction(item, loadIdentity(db, owner, item.id)));
+  const outflow = legs.find((leg) => leg.direction === "outflow");
+  const inflow = legs.find((leg) => leg.direction === "inflow");
+  return outflow === undefined || inflow === undefined ? null : [outflow, inflow];
+}
+
 /**
  * Transactions for one user, newest first.
  * Pass instants from `monthRange` as `fromInclusive` and `toExclusive`.
@@ -354,7 +424,10 @@ export function listTransactions(
   const owner = assertUserId(userId);
   const from = filter?.fromInclusive === undefined ? undefined : canonicalTimestamp(filter.fromInclusive);
   const to = filter?.toExclusive === undefined ? undefined : canonicalTimestamp(filter.toExclusive);
-  return db.orm
+  const words = noteKey(filter?.text ?? "")
+    .split(" ")
+    .filter((word) => word.length > 0);
+  const query = db.orm
     .select({
       row: transactions,
       source: importExternalKeys.source,
@@ -370,18 +443,32 @@ export function listTransactions(
         eq(transactions.userId, owner),
         from === undefined ? undefined : gte(transactions.occurredAt, from),
         to === undefined ? undefined : lt(transactions.occurredAt, to),
+        // The note key is lower-cased by the application; SQLite's own lower() leaves Cyrillic alone.
+        ...words.map((word) => sql`instr(${transactions.noteKey}, ${word}) > 0`),
+        filter?.categoryId === undefined
+          ? undefined
+          : filter.categoryId === null
+            ? isNull(transactions.categoryId)
+            : eq(transactions.categoryId, filter.categoryId),
+        filter?.accountId === undefined ? undefined : eq(transactions.accountId, filter.accountId),
+        filter?.kinds === undefined ? undefined : inArray(transactions.kind, [...filter.kinds]),
       ),
     )
-    .orderBy(desc(transactions.occurredAt), desc(transactions.createdAt), desc(transactions.id))
-    .all()
-    .map(fromJoined);
+    .orderBy(
+      desc(transactions.occurredAt),
+      desc(transactions.createdAt),
+      // Entries of one message share both times, so the order they were written in decides.
+      desc(sql`${transactions}.rowid`),
+    );
+  return (filter?.limit === undefined ? query.all() : query.limit(filter.limit).all()).map(fromJoined);
 }
 
 /**
- * Latest transaction this user entered by hand. This is the row `/undo` should remove.
+ * Latest transaction entered by hand. This is the row `/undo` should remove.
+ * With `authorId`, only that person's own entries count, so nobody undoes what somebody else just wrote.
  * Imported statement lines are skipped: they share one timestamp, so "latest" would be an arbitrary line.
  */
-export function latestTransaction(db: Mon22rDb, userId: string): Transaction | null {
+export function latestTransaction(db: Mon22rDb, userId: string, authorId?: number): Transaction | null {
   const owner = assertUserId(userId);
   const row = db.orm
     .select({ row: transactions })
@@ -390,12 +477,24 @@ export function latestTransaction(db: Mon22rDb, userId: string): Transaction | n
       importExternalKeys,
       and(eq(importExternalKeys.transactionId, transactions.id), eq(importExternalKeys.userId, owner)),
     )
-    .where(and(eq(transactions.userId, owner), isNull(importExternalKeys.id)))
+    .where(
+      and(
+        eq(transactions.userId, owner),
+        isNull(importExternalKeys.id),
+        authorId === undefined ? undefined : enteredBy(owner, authorId),
+      ),
+    )
     // Insertion order breaks a tie between rows created in the same millisecond.
     .orderBy(desc(transactions.createdAt), desc(sql`${transactions}.rowid`))
     .limit(1)
     .get();
   return row === undefined ? null : toTransaction(row.row, null);
+}
+
+/** Rows without an author come from before budgets could be shared, so they are the owner's. */
+export function enteredBy(owner: string, authorId: number) {
+  return sql`(${transactions.createdBy} = ${authorId} OR (${transactions.createdBy} IS NULL AND EXISTS (
+    SELECT 1 FROM ${users} WHERE ${users.id} = ${owner} AND ${users.telegramId} = ${authorId})))`;
 }
 
 export function findTransactionByImportKey(
@@ -454,10 +553,12 @@ export function createIncomePlan(
     readonly startMonth: number;
     readonly remind?: boolean;
     readonly active?: boolean;
+    readonly createdBy?: number | null;
   },
 ): IncomePlan {
   const owner = assertUserId(userId);
   requireUserRow(db, owner);
+  assertEnteredMinor(input.amountMinor);
   const plan = buildIncomePlan({
     id: input.id ?? randomUUID(),
     userId: owner,
@@ -475,8 +576,21 @@ export function createIncomePlan(
   if (plan.accountId !== null) {
     assertAccountCurrency(requireAccount(db, owner, plan.accountId), plan.currency);
   }
-  db.orm.insert(incomePlans).values(planRow(plan, new Date().toISOString())).run();
+  db.orm
+    .insert(incomePlans)
+    .values({ ...planRow(plan, new Date().toISOString()), createdBy: input.createdBy ?? null })
+    .run();
   return plan;
+}
+
+/** Who made the plan. Null for one that is older than shared ledgers. */
+export function readPlanAuthor(db: Mon22rDb, userId: string, id: string): number | null {
+  const row = db.orm
+    .select({ createdBy: incomePlans.createdBy })
+    .from(incomePlans)
+    .where(and(eq(incomePlans.userId, assertUserId(userId)), eq(incomePlans.id, id)))
+    .get();
+  return row?.createdBy ?? null;
 }
 
 export function getIncomePlan(db: Mon22rDb, userId: string, id: string): IncomePlan | null {
@@ -504,6 +618,7 @@ export function updateIncomePlan(db: Mon22rDb, userId: string, id: string, patch
   const owner = assertUserId(userId);
   const existing = getIncomePlan(db, owner, id);
   if (existing === null) throw new LedgerError("not_found", "Income plan was not found for this user");
+  if (patch.amountMinor !== undefined) assertEnteredMinor(patch.amountMinor);
   const next = buildIncomePlan({
     id: existing.id,
     userId: existing.userId,
@@ -513,8 +628,8 @@ export function updateIncomePlan(db: Mon22rDb, userId: string, id: string, patch
     dayOfMonth: patch.dayOfMonth ?? existing.dayOfMonth,
     accountId: patch.accountId === undefined ? existing.accountId : patch.accountId,
     recurrence: existing.recurrence,
-    startYear: existing.startYear,
-    startMonth: existing.startMonth,
+    startYear: patch.startYear ?? existing.startYear,
+    startMonth: patch.startMonth ?? existing.startMonth,
     remind: patch.remind ?? existing.remind,
     active: patch.active ?? existing.active,
   });
@@ -529,6 +644,8 @@ export function updateIncomePlan(db: Mon22rDb, userId: string, id: string, patch
       currency: next.currency,
       dayOfMonth: next.dayOfMonth,
       accountId: next.accountId,
+      startYear: next.startYear,
+      startMonth: next.startMonth,
       remind: next.remind ? 1 : 0,
       active: next.active ? 1 : 0,
     })
@@ -673,7 +790,7 @@ export function updateIncomeExpectation(
     name: patch.name ?? existing.name,
     expectedMinor: patch.expectedMinor ?? existing.expectedMinor,
     receivedMinor: patch.receivedMinor ?? existing.receivedMinor,
-    currency: existing.currency,
+    currency: patch.currency ?? existing.currency,
     accountId: patch.accountId === undefined ? existing.accountId : patch.accountId,
     dayOfMonth: patch.dayOfMonth ?? existing.dayOfMonth,
     status: patch.status ?? existing.status,
@@ -692,8 +809,11 @@ export function updateIncomeExpectation(
       name: next.name,
       expectedMinor: next.expectedMinor,
       receivedMinor: next.receivedMinor,
+      currency: next.currency,
       accountId: next.accountId,
       dayOfMonth: next.dayOfMonth,
+      // Moved to a later day, it is asked about again.
+      ...(next.dayOfMonth > existing.dayOfMonth ? { remindedAt: null } : {}),
       status: next.status,
       matchedTransactionId: next.matchedTransactionId,
     })
@@ -836,6 +956,7 @@ function buildRecordedTransaction(userId: string, input: RecordTransactionInput)
     createdAt: input.createdAt ?? new Date().toISOString(),
     categoryId: input.categoryId ?? null,
     importIdentity: input.importIdentity ?? null,
+    createdBy: input.createdBy ?? null,
   };
   if (input.kind === "refund") {
     return createTransaction({
@@ -866,6 +987,7 @@ function insertTransaction(db: Mon22rDb, transaction: Transaction): void {
       description: transaction.description,
       createdAt: transaction.createdAt,
       noteKey: noteKey(transaction.description),
+      createdBy: transaction.createdBy,
     })
     .run();
 }
@@ -993,6 +1115,7 @@ function toTransaction(row: typeof transactions.$inferSelect, importIdentity: Im
     createdAt: row.createdAt,
     categoryId: row.categoryId,
     importIdentity,
+    createdBy: row.createdBy,
   };
   switch (row.kind) {
     case "expense":
@@ -1016,6 +1139,7 @@ function toTransaction(row: typeof transactions.$inferSelect, importIdentity: Im
         description: row.description,
         createdAt: row.createdAt,
         importIdentity,
+        createdBy: row.createdBy,
         kind: "transfer",
         direction: directionOf(row.direction),
         transferGroupId: row.transferGroupId ?? "",
@@ -1043,6 +1167,7 @@ function toAccount(row: typeof accounts.$inferSelect): Account {
     name: row.name,
     currency: row.currency,
     archived: row.archived === 1,
+    openingMinor: row.openingMinor,
     createdAt: row.createdAt,
   });
 }
@@ -1120,9 +1245,11 @@ function assertImportSource(source: string): void {
 }
 
 function isUniqueConstraint(error: unknown): boolean {
-  if (typeof error !== "object" || error === null || !("code" in error)) return false;
-  const code = error.code;
-  return code === "SQLITE_CONSTRAINT_UNIQUE" || code === "SQLITE_CONSTRAINT_PRIMARYKEY";
+  return isTakenId(error) || (error instanceof Error && "code" in error && error.code === "SQLITE_CONSTRAINT_UNIQUE");
+}
+
+function isTakenId(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "SQLITE_CONSTRAINT_PRIMARYKEY";
 }
 
 export type OnboardingStep = "timezone" | "accounts";
@@ -1203,12 +1330,12 @@ export function updateAccount(
   db: Mon22rDb,
   userId: string,
   id: string,
-  patch: { readonly name?: string; readonly archived?: boolean },
+  patch: { readonly name?: string; readonly archived?: boolean; readonly openingMinor?: number | null },
 ): Account {
   const owner = assertUserId(userId);
   const existing = getAccount(db, owner, id);
   if (existing === null) throw new LedgerError("account_not_found", "Account was not found for this user");
-  if (patch.name === undefined && patch.archived === undefined) {
+  if (patch.name === undefined && patch.archived === undefined && patch.openingMinor === undefined) {
     throw new LedgerError("invalid_posting", "Nothing to update");
   }
   const next = buildAccount({
@@ -1217,12 +1344,13 @@ export function updateAccount(
     name: patch.name ?? existing.name,
     currency: existing.currency,
     archived: patch.archived ?? existing.archived,
+    openingMinor: patch.openingMinor === undefined ? existing.openingMinor : patch.openingMinor,
     createdAt: existing.createdAt,
   });
   const apply = db.sqlite.transaction(() => {
     const result = db.orm
       .update(accounts)
-      .set({ name: next.name, archived: next.archived ? 1 : 0 })
+      .set({ name: next.name, archived: next.archived ? 1 : 0, openingMinor: next.openingMinor })
       .where(and(eq(accounts.userId, owner), eq(accounts.id, existing.id)))
       .run();
     if (result.changes === 0) throw new LedgerError("account_not_found", "Account was not found for this user");
@@ -1233,44 +1361,158 @@ export function updateAccount(
         .set({ defaultAccountId: null })
         .where(and(eq(users.id, owner), eq(users.defaultAccountId, existing.id)))
         .run();
+      db.orm.update(people).set({ defaultAccountId: null }).where(eq(people.defaultAccountId, existing.id)).run();
     }
   });
   apply();
   return next;
 }
 
-export function correctTransaction(
-  db: Mon22rDb,
-  userId: string,
-  id: string,
-  patch: { readonly categoryId?: string | null; readonly accountId?: string },
-): Transaction {
+/** Deletes an account that never held an entry. One with entries can only be archived. */
+export function deleteAccount(db: Mon22rDb, userId: string, id: string): void {
   const owner = assertUserId(userId);
-  const existing = getTransaction(db, owner, id);
-  if (existing === null) throw new LedgerError("not_found", "Transaction was not found for this user");
-  if (patch.categoryId === undefined && patch.accountId === undefined) {
+  const apply = db.sqlite.transaction(() => {
+    const account = requireAccount(db, owner, id);
+    const used = db.orm
+      .select({ id: transactions.id })
+      .from(transactions)
+      .where(eq(transactions.accountId, account.id))
+      .limit(1)
+      .get();
+    if (used !== undefined) throw new LedgerError("account_in_use", "Account has entries and can only be archived");
+    db.orm.update(users).set({ defaultAccountId: null }).where(eq(users.defaultAccountId, account.id)).run();
+    db.orm.update(people).set({ defaultAccountId: null }).where(eq(people.defaultAccountId, account.id)).run();
+    db.orm.update(incomePlans).set({ accountId: null }).where(eq(incomePlans.accountId, account.id)).run();
+    db.orm
+      .update(incomeExpectations)
+      .set({ accountId: null })
+      .where(eq(incomeExpectations.accountId, account.id))
+      .run();
+    db.orm.update(regularPayments).set({ accountId: null }).where(eq(regularPayments.accountId, account.id)).run();
+    db.orm.delete(importPreviews).where(eq(importPreviews.accountId, account.id)).run();
+    db.orm
+      .delete(accounts)
+      .where(and(eq(accounts.userId, owner), eq(accounts.id, account.id)))
+      .run();
+  });
+  apply();
+}
+
+export type TransactionPatch = {
+  readonly categoryId?: string | null;
+  readonly accountId?: string;
+  readonly amountMinor?: number;
+  /** Only together with an account of that currency and the amount in it. */
+  readonly currency?: CurrencyCode;
+  readonly description?: string;
+  readonly occurredAt?: string;
+  readonly kind?: "expense" | "income" | "refund";
+};
+
+/**
+ * Changes a stored transaction in place.
+ * On a transfer the day and the note apply to both legs. So does the amount when both legs share a currency;
+ * between currencies it changes this leg only, because the other side is a separate fact.
+ * An income line this entry had closed follows the new amount, and reopens when the entry stops being income.
+ */
+export function correctTransaction(db: Mon22rDb, userId: string, id: string, patch: TransactionPatch): Transaction {
+  const owner = assertUserId(userId);
+  if (Object.values(patch).every((value) => value === undefined)) {
     throw new LedgerError("invalid_posting", "Nothing to correct");
   }
-  const accountId = patch.accountId ?? existing.accountId;
-  if (patch.accountId !== undefined) {
-    assertAccountCurrency(requireAccount(db, owner, accountId), existing.currency);
-  }
-  let categoryId = existing.categoryId;
-  if (patch.categoryId !== undefined) {
-    if (existing.kind === "transfer" && patch.categoryId !== null) {
-      throw new LedgerError("invalid_posting", "A transfer has no category");
+  const apply = db.sqlite.transaction(() => {
+    const existing = getTransaction(db, owner, id);
+    if (existing === null) throw new LedgerError("not_found", "Transaction was not found for this user");
+    if (patch.amountMinor !== undefined) assertEnteredMinor(patch.amountMinor);
+    if (patch.categoryId != null) {
+      if (existing.kind === "transfer") throw new LedgerError("invalid_posting", "A transfer has no category");
+      requireCategory(db, owner, patch.categoryId);
     }
-    if (patch.categoryId !== null) requireCategory(db, owner, patch.categoryId);
-    categoryId = patch.categoryId;
+    const currency = patch.currency ?? existing.currency;
+    if (currency !== existing.currency && (patch.amountMinor === undefined || patch.accountId === undefined)) {
+      throw new LedgerError("currency_mismatch", "Another currency needs its own amount and account");
+    }
+    if (patch.accountId !== undefined) assertAccountCurrency(requireAccount(db, owner, patch.accountId), currency);
+    if (existing.kind === "transfer") return correctTransferLeg(db, owner, existing, patch);
+    const next = rebuildTransaction(existing, { ...patch, currency });
+    saveTransaction(db, owner, next);
+    followMatchedExpectations(db, owner, existing, next);
+    return next;
+  });
+  return apply();
+}
+
+function correctTransferLeg(db: Mon22rDb, owner: string, existing: Transaction, patch: TransactionPatch): Transaction {
+  if (patch.kind !== undefined || (patch.currency !== undefined && patch.currency !== existing.currency)) {
+    throw new LedgerError("invalid_posting", "A transfer keeps its kind and its currencies");
   }
-  const next = rebuildTransaction(existing, accountId, categoryId);
+  const legs = getTransferLegs(db, owner, existing.id);
+  const other = legs?.find((leg) => leg.id !== existing.id) ?? null;
+  if (other !== null && patch.accountId === other.accountId) {
+    throw new LedgerError("invalid_posting", "A transfer needs two different accounts");
+  }
+  const next = rebuildTransaction(existing, patch);
+  saveTransaction(db, owner, next);
+  if (other !== null) {
+    const shared = {
+      description: patch.description,
+      occurredAt: patch.occurredAt,
+      amountMinor: other.currency === existing.currency ? patch.amountMinor : undefined,
+    };
+    saveTransaction(db, owner, rebuildTransaction(other, shared));
+  }
+  return next;
+}
+
+function saveTransaction(db: Mon22rDb, owner: string, next: Transaction): void {
   const result = db.orm
     .update(transactions)
-    .set({ accountId: next.accountId, categoryId: next.categoryId })
-    .where(and(eq(transactions.userId, owner), eq(transactions.id, existing.id)))
+    .set({
+      accountId: next.accountId,
+      categoryId: next.categoryId,
+      amountMinor: next.amountMinor,
+      currency: next.currency,
+      direction: next.direction,
+      kind: next.kind,
+      refundOfTransactionId: next.refundOfTransactionId,
+      occurredAt: next.occurredAt,
+      description: next.description,
+      noteKey: noteKey(next.description),
+    })
+    .where(and(eq(transactions.userId, owner), eq(transactions.id, next.id)))
     .run();
   if (result.changes === 0) throw new LedgerError("not_found", "Transaction was not found for this user");
-  return next;
+}
+
+/** Keeps an income line that `before` had closed in step with the corrected entry. */
+function followMatchedExpectations(db: Mon22rDb, owner: string, before: Transaction, after: Transaction): void {
+  if (!bringsExpected(before)) return;
+  if (after.kind !== before.kind || after.currency !== before.currency) {
+    reopenMatchedExpectations(db, owner, before);
+    return;
+  }
+  if (after.amountMinor === before.amountMinor) return;
+  const matched = db.orm
+    .select()
+    .from(incomeExpectations)
+    .where(and(eq(incomeExpectations.userId, owner), eq(incomeExpectations.matchedTransactionId, before.id)))
+    .all();
+  for (const row of matched) {
+    const receivedMinor = Math.max(0, row.receivedMinor - before.amountMinor + after.amountMinor);
+    // Closed with less than was planned: the person has said that no more will come.
+    const isClosedShort = row.status === "received" && row.receivedMinor < row.expectedMinor;
+    const status =
+      row.status === "skipped"
+        ? "skipped"
+        : isClosedShort || receivedMinor >= row.expectedMinor
+          ? "received"
+          : "partial";
+    db.orm
+      .update(incomeExpectations)
+      .set({ receivedMinor, status })
+      .where(and(eq(incomeExpectations.userId, owner), eq(incomeExpectations.id, row.id)))
+      .run();
+  }
 }
 
 /**
@@ -1326,12 +1568,15 @@ function reopenMatchedExpectations(db: Mon22rDb, owner: string, removed: Transac
       .set({ matchedTransactionId: null, receivedMinor, status })
       .where(and(eq(incomeExpectations.userId, owner), eq(incomeExpectations.id, row.id)))
       .run();
+    const plan = row.planId === null ? null : getIncomePlan(db, owner, row.planId);
+    // Nothing is expected any more from a plan that has been switched off.
+    if (plan?.active === false) removeOpenExpectations(db, owner, plan.id, { year: row.year, month: row.month });
   }
 }
 
 /** Deletes the row `latestTransaction` would return, including the other transfer leg. */
-export function deleteLatestTransaction(db: Mon22rDb, userId: string): readonly Transaction[] {
-  const latest = latestTransaction(db, userId);
+export function deleteLatestTransaction(db: Mon22rDb, userId: string, authorId?: number): readonly Transaction[] {
+  const latest = latestTransaction(db, userId, authorId);
   if (latest === null) return [];
   return deleteTransaction(db, userId, latest.id);
 }
@@ -1362,8 +1607,52 @@ export function removeOpenExpectations(db: Mon22rDb, userId: string, planId: str
     .run().changes;
 }
 
+/** Marks an expected income as asked about. False when it was before, or when some of the money has come already. */
+export function claimExpectationReminder(db: Mon22rDb, userId: string, id: string, now: Date): boolean {
+  const result = db.orm
+    .update(incomeExpectations)
+    .set({ remindedAt: now.toISOString() })
+    .where(
+      and(
+        eq(incomeExpectations.userId, assertUserId(userId)),
+        eq(incomeExpectations.id, id),
+        isNull(incomeExpectations.remindedAt),
+        eq(incomeExpectations.status, "expected"),
+        eq(incomeExpectations.receivedMinor, 0),
+      ),
+    )
+    .run();
+  return result.changes === 1;
+}
+
 export function getIncomeExpectation(db: Mon22rDb, userId: string, id: string): IncomeExpectation | null {
   return getExpectation(db, assertUserId(userId), id);
+}
+
+/** True when this entry already counts toward an expected income. */
+export function isMatchedToExpectation(db: Mon22rDb, userId: string, transactionId: string): boolean {
+  const row = db.orm
+    .select({ id: incomeExpectations.id })
+    .from(incomeExpectations)
+    .where(
+      and(
+        eq(incomeExpectations.userId, assertUserId(userId)),
+        eq(incomeExpectations.matchedTransactionId, transactionId),
+      ),
+    )
+    .get();
+  return row !== undefined;
+}
+
+/** The expected incomes that these entries count toward. */
+export function expectationsClosedBy(db: Mon22rDb, userId: string, ids: readonly string[]): IncomeExpectation[] {
+  const owner = assertUserId(userId);
+  return db.orm
+    .select()
+    .from(incomeExpectations)
+    .where(and(eq(incomeExpectations.userId, owner), inArray(incomeExpectations.matchedTransactionId, [...ids])))
+    .all()
+    .map(toExpectation);
 }
 
 export function listOpenExpectations(db: Mon22rDb, userId: string): readonly IncomeExpectation[] {
@@ -1512,17 +1801,18 @@ export function removeImportPreview(db: Mon22rDb, userId: string, id: string): v
     .run();
 }
 
-function rebuildTransaction(existing: Transaction, accountId: string, categoryId: string | null): Transaction {
+function rebuildTransaction(existing: Transaction, patch: TransactionPatch): Transaction {
   const shared = {
     id: existing.id,
     userId: existing.userId,
-    accountId,
-    amountMinor: existing.amountMinor,
-    currency: existing.currency,
-    occurredAt: existing.occurredAt,
-    description: existing.description,
+    accountId: patch.accountId ?? existing.accountId,
+    amountMinor: patch.amountMinor ?? existing.amountMinor,
+    currency: patch.currency ?? existing.currency,
+    occurredAt: patch.occurredAt ?? existing.occurredAt,
+    description: patch.description ?? existing.description,
     createdAt: existing.createdAt,
     importIdentity: existing.importIdentity,
+    createdBy: existing.createdBy,
   };
   if (existing.kind === "transfer") {
     return createTransaction({
@@ -1533,15 +1823,13 @@ function rebuildTransaction(existing: Transaction, accountId: string, categoryId
       categoryId: null,
     });
   }
-  if (existing.kind === "refund") {
-    return createTransaction({
-      ...shared,
-      kind: "refund",
-      categoryId,
-      refundOfTransactionId: existing.refundOfTransactionId,
-    });
+  const categoryId = patch.categoryId === undefined ? existing.categoryId : patch.categoryId;
+  const kind = patch.kind ?? existing.kind;
+  if (kind === "refund") {
+    const refundOfTransactionId = existing.kind === "refund" ? existing.refundOfTransactionId : null;
+    return createTransaction({ ...shared, kind: "refund", categoryId, refundOfTransactionId });
   }
-  if (existing.kind === "income") return createTransaction({ ...shared, kind: "income", categoryId });
+  if (kind === "income") return createTransaction({ ...shared, kind: "income", categoryId });
   return createTransaction({ ...shared, kind: "expense", categoryId });
 }
 

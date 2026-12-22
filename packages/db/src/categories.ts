@@ -2,6 +2,7 @@ import { assertUserId, createCategory as buildCategory, type Category, LedgerErr
 import { and, desc, eq, gte, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 
 import type { Mon22rDb } from "./client.js";
+import { enteredBy } from "./repository.js";
 import { accounts, categories, importExternalKeys, transactions } from "./schema.js";
 
 const USE_WINDOW_MS = 90 * 86_400_000;
@@ -143,7 +144,13 @@ export function categorizeTransactions(
  * Active account of this currency that took the latest hand-entered, non-transfer transaction.
  * Imported lines do not count: an import says nothing about where the next chat entry belongs.
  */
-export function lastManualAccountId(db: Mon22rDb, userId: string, currency: string): string | null {
+export function lastManualAccountId(
+  db: Mon22rDb,
+  userId: string,
+  currency: string,
+  /** Only this person's entries count: two people sharing a budget usually pay from different accounts. */
+  authorId?: number,
+): string | null {
   const owner = assertUserId(userId);
   const row = db.orm
     .select({ accountId: transactions.accountId })
@@ -157,6 +164,7 @@ export function lastManualAccountId(db: Mon22rDb, userId: string, currency: stri
         ne(transactions.kind, "transfer"),
         eq(accounts.archived, 0),
         isNull(importExternalKeys.id),
+        authorId === undefined ? undefined : enteredBy(owner, authorId),
       ),
     )
     .orderBy(desc(transactions.createdAt), desc(sql`${transactions}.rowid`))

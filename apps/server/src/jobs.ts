@@ -1,4 +1,12 @@
-import { type Mon22rDb, pruneHandledUpdates, pruneImportPreviews, readState, writeState } from "@mon22r/db";
+import {
+  ledgerDigest,
+  type Mon22rDb,
+  pruneHandledUpdates,
+  pruneImportPreviews,
+  pruneMessageLinks,
+  readState,
+  writeState,
+} from "@mon22r/db";
 import type { Api } from "grammy";
 import { InputFile } from "grammy";
 
@@ -7,6 +15,7 @@ import { text } from "./copy.js";
 import { refreshFxRates } from "./fx.js";
 import { pollingState, type Runtime } from "./health.js";
 import { errorFields, type Logger } from "./log.js";
+import { runReminders } from "./reminders.js";
 
 const TICK_MS = 60_000;
 const DAY_MS = 86_400_000;
@@ -15,6 +24,8 @@ const BACKUP_SEND_EVERY_MS = 7 * DAY_MS;
 const RETRY_AFTER_MS = 30 * 60_000;
 const HANDLED_UPDATES_KEEP_MS = 3 * DAY_MS;
 const PREVIEWS_KEEP_MS = 7 * DAY_MS;
+/** An older message can still be answered; the bot then no longer knows which entry it was about. */
+const MESSAGE_LINKS_KEEP_MS = 90 * DAY_MS;
 
 export const STATE = {
   backupAt: "backup.last_ok_at",
@@ -30,10 +41,14 @@ export type JobsInput = {
   readonly runtime: Runtime;
   readonly backupDir: string;
   readonly backupKeep: number;
+  /** The first person in the server's settings, who is told when a backup fails. */
+  readonly ownerChatId: number | null;
   /** Chat that receives the weekly backup file. Null keeps backups on disk only. */
   readonly backupChatId: number | null;
   readonly fxRefresh: boolean;
   readonly api: Pick<Api, "sendDocument" | "sendMessage">;
+  /** People the server's settings list. Without it no reminders are sent. */
+  readonly allowed?: ReadonlySet<number>;
   readonly now?: () => Date;
   readonly fetch?: typeof fetch;
   /** Called when the long-poll loop stopped answering. The process should exit so it is restarted. */
@@ -48,7 +63,7 @@ export type Jobs = {
 
 /**
  * Background work of the single process: the polling watchdog, the daily backup with its weekly copy to
- * Telegram, the daily rate refresh, and cleanup. Each job remembers its last success in `app_state`,
+ * Telegram, the daily rate refresh, cleanup, and reminders. Each job remembers in the database what it has done,
  * so a restart neither repeats nor skips it.
  */
 export function startJobs(input: JobsInput): Jobs {
@@ -69,24 +84,25 @@ export function startJobs(input: JobsInput): Jobs {
   async function backup(at: Date): Promise<void> {
     lastAttempt.set(STATE.backupAt, at.getTime());
     try {
+      // Before the copy is made: a change that comes in meanwhile then goes out with the next one.
+      const mark = input.backupChatId === null ? "" : ledgerDigest(db);
       const file = await createBackup(db, input.backupDir, "daily", at);
       await pruneBackups(input.backupDir, "daily", input.backupKeep);
       writeState(db, STATE.backupAt, file.createdAt, at);
       runtime.lastBackupAt = file.createdAt;
       log.info("backup written", { name: file.name, bytes: file.bytes, transactions: file.report.transactions });
-      await sendBackup(file, at);
+      await sendBackup(file, mark, at);
     } catch (error) {
       log.error("backup failed", errorFields(error));
-      if (input.backupChatId !== null) {
-        await input.api.sendMessage(input.backupChatId, text.backupFailed).catch(() => undefined);
+      if (input.ownerChatId !== null) {
+        await input.api.sendMessage(input.ownerChatId, text.backupFailed).catch(() => undefined);
       }
     }
   }
 
-  /** Off-host copy: at most weekly, and only when the ledger changed since the copy sent last. */
-  async function sendBackup(file: BackupFile, at: Date): Promise<void> {
+  /** Off-host copy: at most weekly, and only when a ledger changed since the copy sent last. */
+  async function sendBackup(file: BackupFile, mark: string, at: Date): Promise<void> {
     if (input.backupChatId === null) return;
-    const mark = `${file.report.transactions}:${file.report.latestTransactionAt ?? ""}`;
     const sentAt = Date.parse(readState(db, STATE.backupSentAt) ?? "");
     const fresh = !Number.isNaN(sentAt) && at.getTime() - sentAt < BACKUP_SEND_EVERY_MS;
     if (fresh || readState(db, STATE.backupSentMark) === mark) return;
@@ -118,8 +134,11 @@ export function startJobs(input: JobsInput): Jobs {
     lastAttempt.set(STATE.maintenanceAt, at.getTime());
     const updates = pruneHandledUpdates(db, new Date(at.getTime() - HANDLED_UPDATES_KEEP_MS));
     const previews = pruneImportPreviews(db, new Date(at.getTime() - PREVIEWS_KEEP_MS));
+    const links = pruneMessageLinks(db, new Date(at.getTime() - MESSAGE_LINKS_KEEP_MS));
     writeState(db, STATE.maintenanceAt, at.toISOString(), at);
-    if (updates > 0 || previews > 0) log.info("cleanup", { handledUpdates: updates, importPreviews: previews });
+    if (updates > 0 || previews > 0 || links > 0) {
+      log.info("cleanup", { handledUpdates: updates, importPreviews: previews, messageLinks: links });
+    }
   }
 
   async function tick(): Promise<void> {
@@ -137,6 +156,9 @@ export function startJobs(input: JobsInput): Jobs {
       if (due(STATE.backupAt, BACKUP_EVERY_MS, at.getTime())) await backup(at);
       if (input.fxRefresh && due(STATE.fxOn, DAY_MS, at.getTime())) await rates(at);
       if (due(STATE.maintenanceAt, DAY_MS, at.getTime())) maintain(at);
+      if (input.allowed !== undefined) {
+        await runReminders({ db, api: input.api, allowed: input.allowed, now: now(), log });
+      }
     } catch (error) {
       log.error("job tick failed", errorFields(error));
     } finally {

@@ -4,10 +4,19 @@ import { join } from "node:path";
 import { createUser, listTransactions, migrate, openDatabase, readState, writeState } from "@mon22r/db";
 import { describe, expect, it } from "vitest";
 
+import { botDescription, commands, UNDONE } from "../src/copy.js";
 import type { Env } from "../src/env.js";
 import { type Service, startService } from "../src/service.js";
-import { createStarterAccounts } from "../src/starter.js";
-import { FakeTelegram, onCleanup, recordingLogger, scratchDirectory, TEST_TOKEN, textUpdate } from "./helpers.js";
+import {
+  authHeader,
+  createWallet,
+  FakeTelegram,
+  onCleanup,
+  recordingLogger,
+  scratchDirectory,
+  TEST_TOKEN,
+  textUpdate,
+} from "./helpers.js";
 
 const OWNER = 42;
 
@@ -32,7 +41,7 @@ function seed(path: string): void {
   const db = openDatabase(path);
   migrate(db);
   const user = createUser(db, { id: "user-a", telegramId: OWNER, homeCurrency: "RSD", timeZone: "Europe/Belgrade" });
-  createStarterAccounts(db, user.id);
+  createWallet(db, user.id);
   db.close();
 }
 
@@ -54,16 +63,13 @@ describe("service lifecycle", () => {
     seed(env.databasePath);
 
     const { service, fatal } = await start(env);
-    expect(telegram.sent("setMyCommands")[0]?.commands).toEqual([
-      { command: "month", description: "Итоги месяца" },
-      { command: "undo", description: "Отменить последнюю запись" },
-      { command: "help", description: "Как записывать" },
-    ]);
+    expect(telegram.sent("setMyCommands")[0]?.commands).toEqual([...commands]);
+    expect(telegram.sent("setMyDescription")[0]?.description).toBe(botDescription);
     expect(telegram.sent("setChatMenuButton")).toHaveLength(1);
 
     telegram.push(textUpdate(501, OWNER, "кофе 350"));
     const reply = await telegram.waitFor((call) => call.method === "sendMessage");
-    expect(reply.body.text).toBe("<b>−350\u00A0RSD</b> · кофе\nПоштанска · без категории");
+    expect(reply.body.text).toBe("<b>−350\u00A0RSD</b> · кофе\nДебетовая · без категории");
     expect(reply.body.parse_mode).toBe("HTML");
 
     const health = await fetch(`http://127.0.0.1:${service.port}/healthz`);
@@ -83,6 +89,28 @@ describe("service lifecycle", () => {
     expect(listTransactions(db, "user-a").map((row) => row.description)).toEqual(["кофе"]);
     expect(readState(db, "runtime.clean_stop")).toBe("1");
     db.close();
+  });
+
+  it("brings the chat up to date when an entry is changed in the app", async () => {
+    const directory = scratchDirectory();
+    const telegram = await FakeTelegram.start();
+    const env = environment(directory, telegram);
+    seed(env.databasePath);
+    const { service } = await start(env);
+    telegram.push(textUpdate(501, OWNER, "кофе 350"));
+    await telegram.waitFor((call) => call.method === "sendMessage");
+
+    const headers = { authorization: authHeader(OWNER), "content-type": "application/json" };
+    const root = `http://127.0.0.1:${service.port}/api/transactions`;
+    const db = openDatabase(env.databasePath);
+    const [entry] = listTransactions(db, "user-a");
+    db.close();
+    await fetch(`${root}/${entry?.id}`, { method: "PATCH", headers, body: JSON.stringify({ amountMinor: 45_000 }) });
+    const changed = await telegram.waitFor((call) => call.method === "editMessageText");
+    expect(String(changed.body.text)).toContain("−450\u00A0RSD");
+    await fetch(`${root}/${entry?.id}`, { method: "DELETE", headers });
+    await telegram.waitFor(({ method, body }) => method === "editMessageText" && String(body.text).startsWith(UNDONE));
+    await service.stop();
   });
 
   it("tells the owner after an unclean stop, once", async () => {

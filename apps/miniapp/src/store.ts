@@ -37,12 +37,17 @@ function subscribe(key: string, listener: () => void): () => void {
   };
 }
 
+/** Only the newest request for a key may write its answer: an answer to an older one is dropped from here on. */
+function outdate(key: string): number {
+  const ticket = (requests.get(key) ?? 0) + 1;
+  requests.set(key, ticket);
+  return ticket;
+}
+
 async function refresh(key: string): Promise<void> {
   const source = loaders.get(key);
   if (source === undefined) return;
-  // Only the newest request for a key may write its answer.
-  const ticket = (requests.get(key) ?? 0) + 1;
-  requests.set(key, ticket);
+  const ticket = outdate(key);
   const current = entries.get(key) ?? EMPTY;
   publish(key, { ...current, loading: true });
   try {
@@ -66,14 +71,16 @@ export type Query<T> = {
   readonly update: (next: (current: T) => T) => void;
 };
 
+/** Reads `key` through the cache. An empty key reads nothing: there is no question to ask yet. */
 export function useQuery<T>(key: string, load: () => Promise<T>, fallback: string): Query<T> {
-  loaders.set(key, { load, fallback });
+  if (key !== "") loaders.set(key, { load, fallback });
   const entry = useSyncExternalStore(
     useCallback((listener: () => void) => subscribe(key, listener), [key]),
     () => entries.get(key) ?? EMPTY,
   );
 
   useEffect(() => {
+    if (key === "") return;
     const cached = entries.get(key);
     if (cached === undefined || Date.now() - cached.loadedAt > FRESH_MS) void refresh(key);
   }, [key]);
@@ -83,7 +90,8 @@ export function useQuery<T>(key: string, load: () => Promise<T>, fallback: strin
     (next: (current: T) => T) => {
       const current = entries.get(key);
       if (current === undefined || current.data === undefined) return;
-      publish(key, { ...current, data: next(current.data as T) });
+      outdate(key);
+      publish(key, { data: next(current.data as T), error: null, loading: false, loadedAt: Date.now() });
     },
     [key],
   );
@@ -104,9 +112,9 @@ export function refreshVisible(): void {
   for (const key of listeners.keys()) void refresh(key);
 }
 
-/** Drops everything. Tests use it between cases. */
+/** Drops everything: what was read belongs to another ledger. Tests use it between cases too. */
 export function resetStore(): void {
   entries.clear();
   loaders.clear();
-  requests.clear();
+  for (const key of requests.keys()) outdate(key);
 }

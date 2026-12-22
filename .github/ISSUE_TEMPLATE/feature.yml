@@ -1,24 +1,24 @@
 name: Feature request
-description: Suggest a focused improvement to the ledger.
+description: Something that would make keeping the ledger simpler.
 title: "feature: "
 labels: [enhancement]
 body:
   - type: textarea
     id: need
     attributes:
-      label: What would this help you do?
-      description: Describe a concrete workflow or problem. Use synthetic examples.
+      label: What are you trying to do?
+      description: The situation, not the solution. Use made-up examples.
     validations:
       required: true
   - type: textarea
     id: proposal
     attributes:
-      label: Proposed behavior
-      description: Explain the outcome and relevant alternatives.
+      label: How would it look?
+      description: What you would write to the bot and what it would answer, or what you would press in the Mini App.
     validations:
       required: true
   - type: textarea
     id: considerations
     attributes:
-      label: Data, privacy and compatibility considerations
-      description: Mention impacts on currency handling, imports, existing ledgers or deployment.
+      label: What else does it touch?
+      description: Several currencies, people who share a ledger, imports, existing entries, or running the server.
