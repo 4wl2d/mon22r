@@ -4,17 +4,22 @@ import { dirname, join } from "node:path";
 
 import { serve } from "@hono/node-server";
 import { CLEAN_STOP_KEY, type MigrationResult, migrate, openDatabase, readState, writeState } from "@mon22r/db";
+import { InputFile } from "grammy";
 
 import { createBot } from "./bot.js";
-import { commands } from "./copy.js";
+import { botDescription, botShortDescription, commands } from "./copy.js";
+import { localDay, monthDays } from "./days.js";
 import type { Env } from "./env.js";
 import { createRuntime, type Runtime } from "./health.js";
 import { createApp } from "./http.js";
 import { type Jobs, startJobs } from "./jobs.js";
 import { errorFields, type Logger } from "./log.js";
 import { alertOwner } from "./notify.js";
+import { messagesShowing } from "./shown.js";
+import { exportCsv } from "./views/export.js";
 
 const FIRST_TICK_MS = 30_000;
+const LAST_NOTICES_MS = 3_000;
 
 export type Service = {
   readonly port: number;
@@ -62,22 +67,7 @@ export async function startService(
   const recovered = readState(db, CLEAN_STOP_KEY) === "0";
   writeState(db, CLEAN_STOP_KEY, "0");
 
-  const app = createApp({
-    db,
-    botToken: env.botToken,
-    allowed: env.allowedTelegramIds,
-    log,
-    runtime,
-    miniAppDist: options.miniAppDist,
-  });
-  const server = serve({ fetch: app.fetch, hostname: "0.0.0.0", port: env.port });
-  await new Promise<void>((resolve, reject) => {
-    server.once("listening", resolve);
-    server.once("error", reject);
-  });
-  const port = (server.address() as AddressInfo).port;
-
-  const bot = createBot({
+  const { bot, announce } = createBot({
     token: env.botToken,
     db,
     allowed: env.allowedTelegramIds,
@@ -87,15 +77,50 @@ export async function startService(
     apiRoot: env.telegramApiRoot,
   });
 
+  const app = createApp({
+    db,
+    botToken: env.botToken,
+    allowed: env.allowedTelegramIds,
+    log,
+    runtime,
+    miniAppDist: options.miniAppDist,
+    botUsername: () => runtime.botUsername,
+    onEntries: ({ actor, transactions }) => announce.entries(actor, transactions),
+    onChanging: ({ actor, entryIds }) => {
+      const shown = messagesShowing(db, actor, entryIds);
+      return () => announce.changed(shown);
+    },
+    onPeople: ({ event, user, telegramId, name }) =>
+      event === "removed" ? announce.removed(telegramId) : announce.left(user, name),
+    buildExport: (actor, month) =>
+      exportCsv(
+        db,
+        actor,
+        month === null ? null : { unit: "month", ...monthDays(month) },
+        localDay(new Date(), actor.user.timeZone),
+      ),
+    async sendFile(telegramId, { name, content, caption }) {
+      await bot.api.sendDocument(telegramId, new InputFile(Buffer.from(content, "utf8"), name), { caption });
+    },
+  });
+  const server = serve({ fetch: app.fetch, hostname: "0.0.0.0", port: env.port });
+  await new Promise<void>((resolve, reject) => {
+    server.once("listening", resolve);
+    server.once("error", reject);
+  });
+  const port = (server.address() as AddressInfo).port;
+
   const jobs = startJobs({
     db,
     log,
     runtime,
     backupDir: env.backupDir,
     backupKeep: env.backupKeep,
+    ownerChatId: owner ?? null,
     backupChatId: env.backupToTelegram && owner !== undefined ? owner : null,
     fxRefresh: env.fxRefresh,
     api: bot.api,
+    allowed: env.allowedTelegramIds,
     onStalled: () => options.onFatal("polling stalled"),
   });
   const firstTick = setTimeout(() => void jobs.tick(), FIRST_TICK_MS);
@@ -105,13 +130,18 @@ export async function startService(
   await Promise.all([
     bot.api.setChatMenuButton({ menu_button: { type: "web_app", text: "mon22r", web_app: { url: env.miniAppUrl } } }),
     bot.api.setMyCommands([...commands]),
+    bot.api.setMyDescription(botDescription),
+    bot.api.setMyShortDescription(botShortDescription),
   ]).catch((error: unknown) => log.warn("telegram settings not applied", errorFields(error)));
 
   let stopping = false;
   const polling = bot
     .start({
       allowed_updates: ["message", "edited_message", "callback_query"],
-      onStart: (info) => log.info("polling", { bot: info.username }),
+      onStart: (info) => {
+        runtime.botUsername = info.username ?? null;
+        log.info("polling", { bot: info.username });
+      },
     })
     .then(() => {
       // `start` resolves only after `stop`. Getting here without one means polling ended by itself.
@@ -127,7 +157,7 @@ export async function startService(
     void alertOwner({
       token: env.botToken,
       chatId: owner,
-      message: `mon22r перезапущен после сбоя, версия ${env.version}. Последние записи стоит проверить через /month.`,
+      message: `mon22r перезапущен после сбоя, версия ${env.version}. Последние записи стоит проверить через /last.`,
       markerPath: join(dirname(env.databasePath), ".last-alert"),
       apiRoot: env.telegramApiRoot,
     });
@@ -148,6 +178,8 @@ export async function startService(
       await bot.stop().catch((error: unknown) => log.warn("bot stop failed", errorFields(error)));
       await polling;
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      // Notices about what was written last. One that hangs must not hold up a release.
+      await Promise.race([announce.idle(), new Promise((resolve) => setTimeout(resolve, LAST_NOTICES_MS).unref())]);
       writeState(db, CLEAN_STOP_KEY, "1");
       db.close();
       log.info("stopped");

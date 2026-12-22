@@ -2,7 +2,7 @@ import { isTransaction, parseAmount } from "@mon22r/domain";
 import { describe, expect, it } from "vitest";
 
 import { entryHtml, entryLine, formatMinor, transferHtml, transferLine } from "../src/format.js";
-import { nextCalendarMonth, parsePhrase, shiftLocalDays } from "../src/phrases.js";
+import { parsePhrase } from "../src/phrases.js";
 
 const now = new Date("2026-11-12T10:00:00.000Z");
 const zone = "Europe/Belgrade";
@@ -92,8 +92,14 @@ describe("phrases", () => {
       occurredAt: "2026-11-05T10:00:00.000Z",
     });
     expect(parsePhrase("05.11.2025 такси 1200", now, zone)).toMatchObject({ occurredAt: "2025-11-05T10:00:00.000Z" });
-    // December has not come yet this year, so the day belongs to last December.
-    expect(parsePhrase("24.12 подарки 9000", now, zone)).toMatchObject({ occurredAt: "2025-12-24T10:00:00.000Z" });
+    expect(parsePhrase("ремонт 120 1.1.1500", now, zone)).toMatchObject({
+      note: "ремонт 1.1.1500",
+      amountMinor: 12_000,
+    });
+    expect(parsePhrase("ремонт 120 1.1.1500", now, zone)).not.toHaveProperty("dated", true);
+    // December has not come yet this year, and the last one was long ago.
+    expect(parsePhrase("24.12 подарки 9000", now, zone)).toBeNull();
+    expect(parsePhrase("24.12.2025 подарки 9000", now, zone)).toMatchObject({ occurredAt: "2025-12-24T10:00:00.000Z" });
     expect(parsePhrase("31.02 такси 1200", now, zone)).toBeNull();
     expect(parsePhrase("13.11.2026 такси 1200", now, zone)).toBeNull();
     // A one-digit "month" is a quantity, not a date.
@@ -123,12 +129,13 @@ describe("phrases", () => {
     expect(parsePhrase("перевод на наличные", now, zone)).toBeNull();
   });
 
-  it("uses the next calendar month in the user time zone", () => {
-    expect(nextCalendarMonth(now, zone)).toEqual({ year: 2026, month: 12 });
+  it("expects income in the first month whose day has not passed yet", () => {
     const newYear = new Date("2026-11-30T23:30:00.000Z");
-    expect(nextCalendarMonth(newYear, zone)).toEqual({ year: 2027, month: 1 });
-    expect(shiftLocalDays(newYear, zone, -1)).toBe("2026-11-29T23:30:00.000Z");
-    expect(parsePhrase("план зп 180000 5", newYear, zone)).toMatchObject({ month: { year: 2027, month: 1 } });
+    expect(parsePhrase("план зп 180000 5", newYear, zone)).toMatchObject({ month: { year: 2026, month: 12 } });
+    expect(parsePhrase("план зп 180000 1", newYear, zone)).toMatchObject({ month: { year: 2026, month: 12 } });
+    expect(parsePhrase("план зп 180000 5", now, zone)).toMatchObject({ month: { year: 2026, month: 12 } });
+    expect(parsePhrase("план зп 180000 12", now, zone)).toMatchObject({ month: { year: 2026, month: 11 } });
+    expect(parsePhrase("план зп 180000 25", now, zone)).toMatchObject({ month: { year: 2026, month: 11 } });
   });
 
   it("formats confirmations with grouped thousands and no empty fraction", () => {
@@ -137,13 +144,13 @@ describe("phrases", () => {
     expect(formatMinor(1200, "JPY")).toBe("1\u00A0200");
     const coffee = { kind: "expense", amountMinor: 35_000, currency: "RSD", description: "кофе" } as const;
     // The amount carries its direction; an expense or refund without a category says so.
-    expect(entryHtml(coffee, "Поштанска", null)).toBe("<b>−350\u00A0RSD</b> · кофе\nПоштанска · без категории");
-    expect(entryLine(coffee, "Поштанска", null)).toBe("−350\u00A0RSD · кофе · Поштанска");
+    expect(entryHtml(coffee, "Дебетовая", null)).toBe("<b>−350\u00A0RSD</b> · кофе\nДебетовая · без категории");
+    expect(entryLine(coffee, "Дебетовая", null)).toBe("−350\u00A0RSD · кофе · Дебетовая");
     const salary = { kind: "income", amountMinor: 18_000_000, currency: "RSD", description: "зп" } as const;
-    expect(entryHtml(salary, "Поштанска", null)).toBe("<b>+180\u00A0000\u00A0RSD</b> · зп\nПоштанска");
+    expect(entryHtml(salary, "Дебетовая", null)).toBe("<b>+180\u00A0000\u00A0RSD</b> · зп\nДебетовая");
     const refund = { kind: "refund", amountMinor: 450, currency: "GBP", description: "кофе" } as const;
-    expect(entryHtml(refund, "UK", "Еда")).toBe("<b>+4,50\u00A0GBP</b> · кофе\nUK · возврат · Еда");
-    expect(entryLine(refund, "UK", "Еда")).toBe("+4,50\u00A0GBP · кофе · UK · возврат · Еда");
+    expect(entryHtml(refund, "Фунты", "Еда")).toBe("<b>+4,50\u00A0GBP</b> · кофе\nФунты · возврат · Еда");
+    expect(entryLine(refund, "Фунты", "Еда")).toBe("+4,50\u00A0GBP · кофе · Фунты · возврат · Еда");
     const euros = { amountMinor: 50_000, currency: "EUR" };
     const dinars = { amountMinor: 5_860_000, currency: "RSD" };
     expect(transferHtml(euros, dinars, "Евро", "Карта")).toBe(

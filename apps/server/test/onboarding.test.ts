@@ -1,13 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { buttons, closePlanLabel, text, toast } from "../src/copy.js";
-import {
-  awaitingStep,
-  decideOnboarding,
-  parseStarterAccountChoice,
-  STARTER_ACCOUNTS,
-  starterAccountsIfConfirmed,
-} from "../src/onboarding.js";
+import { awaitingStep, decideOnboarding, parseStarterAccountChoice, STARTER_ACCOUNTS } from "../src/onboarding.js";
 
 describe("onboarding decisions", () => {
   it("keeps the saved step so a restart continues instead of trapping the user", () => {
@@ -31,14 +25,7 @@ describe("onboarding decisions", () => {
     expect(decideOnboarding("accounts", "нет")).toEqual({ type: "finish", createStarterAccounts: false });
     expect(decideOnboarding("accounts", "кофе 350")).toEqual({ type: "invalid" });
     expect(parseStarterAccountChoice("создать")).toBe("yes");
-    expect(starterAccountsIfConfirmed("yes")).toEqual(STARTER_ACCOUNTS);
-    expect(starterAccountsIfConfirmed("no")).toEqual([]);
-    expect(starterAccountsIfConfirmed(null)).toEqual([]);
-    expect(STARTER_ACCOUNTS).toEqual([
-      { name: "Поштанска", currency: "RSD" },
-      { name: "Рубли", currency: "RUB" },
-      { name: "UK", currency: "GBP" },
-    ]);
+    expect(STARTER_ACCOUNTS).toEqual(["Карта", "Наличные"]);
   });
 
   it("keeps bot copy free of exclamation marks", () => {
@@ -48,13 +35,13 @@ describe("onboarding decisions", () => {
     }
     samples.push(
       text.noAccount("RSD"),
-      text.noDestination("наличные"),
+      text.noSuchAccount("наличные"),
       text.currencyMismatch("Наличные", "RUB", "RSD"),
       text.importCounts({ new: 1, duplicate: 2, skipped: 3 }),
       text.importPreview({ new: 1, duplicate: 2, skipped: 3 }, "Наличные"),
       text.importDone(1, "Наличные"),
       text.mappingNeeded(["Date", "Amount"]),
-      text.planSaved("180000", "RSD", "зп", "каждый месяц 5-го числа · с декабря 2026"),
+      text.planSaved("180 000 RSD", "зп", "каждый месяц 5-го числа · с декабря 2026"),
       text.undone("−350 RSD · кофе"),
       toast.movedTo("Наличные"),
       closePlanLabel("зп"),

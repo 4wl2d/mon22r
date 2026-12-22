@@ -1,23 +1,23 @@
-import { createAccount, listAccounts, type Mon22rDb } from "@mon22r/db";
-import { type Account, noteKey } from "@mon22r/domain";
+import { createAccount, createCategory, listAccounts, listCategories, type Mon22rDb } from "@mon22r/db";
+import { noteKey, type User } from "@mon22r/domain";
 
-import { STARTER_ACCOUNTS } from "./onboarding.js";
+import { STARTER_ACCOUNTS, STARTER_CATEGORIES } from "./onboarding.js";
 
-export function createStarterAccounts(db: Mon22rDb, userId: string): Account[] {
-  const existing = listAccounts(db, userId);
-  const names = new Set(existing.map((account) => noteKey(account.name)));
-  const created: Account[] = [];
+/**
+ * Something to begin with: two accounts, and everyday categories the bot can file entries under by itself.
+ * Names that are there already are left alone, and so are the categories of a ledger that has any.
+ */
+export function createStarterSet(db: Mon22rDb, user: User): void {
+  const names = new Set(listAccounts(db, user.id).map((account) => noteKey(account.name)));
   const started = Date.now();
-  STARTER_ACCOUNTS.forEach((starter, index) => {
-    if (names.has(noteKey(starter.name))) return;
-    created.push(
-      createAccount(db, userId, {
-        name: starter.name,
-        currency: starter.currency,
-        createdAt: new Date(started + index).toISOString(),
-      }),
-    );
-    names.add(noteKey(starter.name));
+  const apply = db.sqlite.transaction(() => {
+    STARTER_ACCOUNTS.forEach((name, index) => {
+      if (names.has(noteKey(name))) return;
+      const createdAt = new Date(started + index).toISOString();
+      createAccount(db, user.id, { name, currency: user.homeCurrency, createdAt });
+    });
+    if (listCategories(db, user.id).length > 0) return;
+    for (const name of STARTER_CATEGORIES) createCategory(db, user.id, { name });
   });
-  return created;
+  apply();
 }

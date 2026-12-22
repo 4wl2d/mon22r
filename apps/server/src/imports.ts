@@ -5,13 +5,13 @@ import {
   listAccounts,
   type Mon22rDb,
   readImportPreview,
-  readUserFlags,
+  readPendingCsv,
   recordTransaction,
   rememberedCategoryId,
   removeImportPreview,
   saveStatementProfile,
   updateImportPreviewAccount,
-  updateStoredUser,
+  writePendingCsv,
 } from "@mon22r/db";
 import { type Account, LedgerError, type PulledStatementLine, type Transaction, type User } from "@mon22r/domain";
 import {
@@ -69,7 +69,13 @@ export function previewUpload(
   db: Mon22rDb,
   user: User,
   csv: string,
-  options?: { readonly accountId?: string; readonly mapping?: unknown; readonly profileName?: string },
+  options?: {
+    readonly accountId?: string;
+    readonly mapping?: unknown;
+    readonly profileName?: string;
+    /** Telegram ID of whoever sent the file. */
+    readonly actorId?: number;
+  },
 ): UploadResult {
   const table = parseCsvTable(csv);
   if (table.headers.length === 0) return { type: "empty" };
@@ -87,15 +93,15 @@ export function previewUpload(
     profile = saveStatementProfile(db, user.id, { name, fingerprint, mappingJson: JSON.stringify(mapping) });
   }
   if (profile === null) {
-    updateStoredUser(db, user.id, { pendingCsvJson: JSON.stringify({ fingerprint, headers: table.headers }) });
+    writePendingCsv(db, user.id, JSON.stringify({ fingerprint, headers: table.headers }), options?.actorId);
     return { type: "mapping_required", fingerprint, headers: table.headers };
   }
   const storedMapping = parseMapping(readJson(profile.mappingJson));
   if (storedMapping === null) {
-    updateStoredUser(db, user.id, { pendingCsvJson: JSON.stringify({ fingerprint, headers: table.headers }) });
+    writePendingCsv(db, user.id, JSON.stringify({ fingerprint, headers: table.headers }), options?.actorId);
     return { type: "mapping_required", fingerprint, headers: table.headers };
   }
-  updateStoredUser(db, user.id, { pendingCsvJson: null });
+  writePendingCsv(db, user.id, null, options?.actorId);
   const preview = previewCsv({
     csv,
     mapping: storedMapping,
@@ -160,6 +166,7 @@ export function commitStoredPreview(
   db: Mon22rDb,
   user: User,
   previewId: string,
+  actorId?: number,
 ): {
   readonly created: number;
   readonly duplicate: number;
@@ -180,7 +187,11 @@ export function commitStoredPreview(
       lines,
       // A line whose description was categorized before gets the same category, like a chat entry.
       record: (row) =>
-        recordTransaction(db, user.id, { ...row, categoryId: rememberedCategoryId(db, user.id, row.description) }),
+        recordTransaction(db, user.id, {
+          ...row,
+          categoryId: rememberedCategoryId(db, user.id, row.description),
+          createdBy: actorId ?? null,
+        }),
     });
     removeImportPreview(db, user.id, preview.id);
     return { ...result, accountId };
@@ -229,9 +240,13 @@ export function assignPreviewAccount(db: Mon22rDb, user: User, previewId: string
   };
 }
 
-export function savePendingProfile(db: Mon22rDb, user: User, command: string): "saved" | "missing" | "bad" | "columns" {
-  const flags = readUserFlags(db, user.id);
-  const pending = parsePendingCsv(flags?.pendingCsvJson ?? null);
+export function savePendingProfile(
+  db: Mon22rDb,
+  user: User,
+  command: string,
+  actorId?: number,
+): "saved" | "missing" | "bad" | "columns" {
+  const pending = parsePendingCsv(readPendingCsv(db, user.id, actorId));
   if (pending === null) return "missing";
   const parsed = parseProfileCommand(command);
   if (parsed === null) return "bad";
@@ -241,7 +256,7 @@ export function savePendingProfile(db: Mon22rDb, user: User, command: string): "
     fingerprint: pending.fingerprint,
     mappingJson: JSON.stringify(parsed.mapping),
   });
-  updateStoredUser(db, user.id, { pendingCsvJson: null });
+  writePendingCsv(db, user.id, null, actorId);
   return "saved";
 }
 

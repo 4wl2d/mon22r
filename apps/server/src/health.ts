@@ -22,10 +22,12 @@ export type Runtime = {
   /** False when the process runs without the bot (tools and tests). */
   pollingExpected: boolean;
   lastBackupAt: string | null;
+  /** Known once Telegram has answered. Invitation links need it. */
+  botUsername: string | null;
 };
 
 export function createRuntime(version: string, now: () => number = Date.now): Runtime {
-  return { version, startedAt: now(), lastPollAt: null, pollingExpected: true, lastBackupAt: null };
+  return { version, startedAt: now(), lastPollAt: null, pollingExpected: true, lastBackupAt: null, botUsername: null };
 }
 
 export function pollingState(runtime: Runtime, now: number): HealthReport["polling"] {

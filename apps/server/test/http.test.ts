@@ -14,44 +14,16 @@ import {
 import { describe, expect, it } from "vitest";
 
 import { applyPhrase } from "../src/capture.js";
-import { createRuntime } from "../src/health.js";
-import { createApp } from "../src/http.js";
-import { authHeader, memoryDatabase, recordingLogger, scratchDirectory, TEST_TOKEN } from "./helpers.js";
+import { createRuntime, type Runtime } from "../src/health.js";
+import { apiClient, NOW, OWNER } from "./api-client.js";
+import { authHeader, memoryDatabase, scratchDirectory, TEST_TOKEN } from "./helpers.js";
 
-const OWNER = 42;
 const OTHER = 99;
-const now = new Date("2026-11-12T10:00:00.000Z");
+const now = NOW;
 
-function client(db: Mon22rDb, options?: { dist?: string; runtime?: ReturnType<typeof createRuntime> }) {
-  const logger = recordingLogger();
-  const app = createApp({
-    db,
-    botToken: TEST_TOKEN,
-    allowed: new Set([OWNER, OTHER]),
-    miniAppDist: options?.dist ?? "/no/such/mon22r-dist",
-    now: () => now,
-    log: logger.log,
-    runtime: options?.runtime,
-  });
-  const call = async (method: string, path: string, body?: unknown, as: number | null = OWNER) => {
-    const headers: Record<string, string> = {};
-    if (as !== null) headers.authorization = authHeader(as);
-    if (body !== undefined) headers["content-type"] = "application/json";
-    const response = await app.request(path, {
-      method,
-      headers,
-      body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
-    });
-    const textBody = await response.text();
-    let json: unknown = null;
-    try {
-      json = JSON.parse(textBody);
-    } catch {
-      json = textBody;
-    }
-    return { status: response.status, json: json as Record<string, unknown>, headers: response.headers };
-  };
-  return { app, call, lines: logger.lines };
+/** Both people are on the server's list, each with a ledger of their own. */
+function client(db: Mon22rDb, options?: { miniAppDist?: string; runtime?: Runtime }) {
+  return apiClient(db, { allowed: new Set([OWNER, OTHER]), ...options });
 }
 
 async function ready(db: Mon22rDb, as = OWNER) {
@@ -73,7 +45,7 @@ describe("access", () => {
     const db = memoryDatabase();
     const { call, app } = client(db);
     expect((await call("GET", "/api/me", undefined, null)).status).toBe(401);
-    expect((await call("GET", "/api/me", undefined, 7)).status).toBe(401);
+    expect(await call("GET", "/api/me", undefined, 7)).toMatchObject({ status: 403, json: { code: "no_access" } });
     const tampered = await app.request("/api/me", {
       headers: { authorization: authHeader(OWNER).replace("hash=", "hash=dead") },
     });
@@ -161,10 +133,10 @@ describe("requests", () => {
 
     const food = (await api.call("POST", "/api/categories", { name: "Еда" })).json.category as { id: string };
     expect((await api.call("POST", "/api/categories", { name: "Еда" })).status).toBe(409);
-    expect((await api.call("PATCH", `/api/categories/${food.id}`, { name: "Продукты" })).json).toMatchObject({
-      category: { name: "Продукты" },
+    expect((await api.call("PATCH", `/api/categories/${food.id}`, { name: "Еда дома" })).json).toMatchObject({
+      category: { name: "Еда дома" },
     });
-    const entry = applyPhrase(db, user, "хлеб 120 #Продукты", now);
+    const entry = applyPhrase(db, user, "хлеб 120 #Еда_дома", now);
     if (entry.type !== "saved") throw new Error("expected a saved entry");
     expect((await api.call("DELETE", `/api/categories/${food.id}`)).json).toEqual({ cleared: 1 });
     expect(listTransactions(db, user.id)[0]?.categoryId).toBeNull();
@@ -287,7 +259,7 @@ describe("health and static files", () => {
     mkdirSync(join(dist, "assets"));
     writeFileSync(join(dist, "index.html"), "<!doctype html><title>mon22r</title>");
     writeFileSync(join(dist, "assets", "index-abc123.js"), "console.info('ok')");
-    const { call } = client(memoryDatabase(), { dist });
+    const { call } = client(memoryDatabase(), { miniAppDist: dist });
 
     const page = await call("GET", "/", undefined, null);
     expect(page.status).toBe(200);

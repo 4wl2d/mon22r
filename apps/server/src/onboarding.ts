@@ -1,9 +1,19 @@
 import { assertCurrency, assertTimeZone, DEFAULT_TIME_ZONE } from "@mon22r/domain";
 
-export const STARTER_ACCOUNTS = [
-  { name: "Поштанска", currency: "RSD" },
-  { name: "Рубли", currency: "RUB" },
-  { name: "UK", currency: "GBP" },
+/** Two accounts nearly everybody has, in the home currency. More are added in the app or by a message. */
+export const STARTER_ACCOUNTS = ["Карта", "Наличные"] as const;
+
+/** Nine, because that is how many a confirmation offers as buttons. */
+export const STARTER_CATEGORIES = [
+  "Продукты",
+  "Кафе",
+  "Транспорт",
+  "Дом",
+  "Здоровье",
+  "Одежда",
+  "Связь",
+  "Развлечения",
+  "Подарки",
 ] as const;
 
 export type OnboardingStep = "currency" | "timezone" | "accounts" | "ready";
@@ -40,13 +50,6 @@ export function decideOnboarding(step: Exclude<OnboardingStep, "ready">, text: s
   const choice = parseStarterAccountChoice(text);
   if (choice === null) return { type: "invalid" };
   return { type: "finish", createStarterAccounts: choice === "yes" };
-}
-
-export function starterAccountsIfConfirmed(
-  choice: "yes" | "no" | null,
-): readonly { readonly name: string; readonly currency: string }[] {
-  if (choice !== "yes") return [];
-  return STARTER_ACCOUNTS;
 }
 
 export function parseHomeCurrency(text: string): string | null {

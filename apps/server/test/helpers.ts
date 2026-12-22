@@ -4,11 +4,26 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { type Mon22rDb, migrate, openDatabase } from "@mon22r/db";
+import {
+  acceptInvite,
+  createAccount,
+  createCategory,
+  createInvite,
+  createUser,
+  type Mon22rDb,
+  migrate,
+  openDatabase,
+  type RecordTransactionInput,
+  recordTransaction,
+  rememberPerson,
+} from "@mon22r/db";
+import type { Account, Transaction } from "@mon22r/domain";
 import { sign } from "@tma.js/init-data-node";
-import { afterEach } from "vitest";
+import { afterEach, expect } from "vitest";
 
+import { readCallback } from "../src/callbacks.js";
 import type { Logger } from "../src/log.js";
+import type { Actor, View } from "../src/view.js";
 
 /** Shaped like a bot token so nothing treats it as malformed. It opens no real bot. */
 export const TEST_TOKEN = "1000000:test-token-for-automated-checks-only";
@@ -28,6 +43,15 @@ export function memoryDatabase(): Mon22rDb {
   migrate(db);
   onCleanup(() => db.close());
   return db;
+}
+
+/** Three accounts in three currencies, the way a person who lives between countries would set them up. */
+export function createWallet(db: Mon22rDb, userId: string): Account[] {
+  return [
+    createAccount(db, userId, { name: "Дебетовая", currency: "RSD", createdAt: "2026-11-01T00:00:01.000Z" }),
+    createAccount(db, userId, { name: "Рубли", currency: "RUB", createdAt: "2026-11-01T00:00:02.000Z" }),
+    createAccount(db, userId, { name: "Фунты", currency: "GBP", createdAt: "2026-11-01T00:00:03.000Z" }),
+  ];
 }
 
 export function scratchDirectory(): string {
@@ -169,21 +193,85 @@ export function textUpdate(updateId: number, userId: number, text: string, chatT
   };
 }
 
-export function callbackUpdate(updateId: number, userId: number, data: string, messageId = 500) {
+export const OWNER_ID = 1;
+export const MEMBER_ID = 2;
+
+/** A ledger in dinars with three accounts, three categories and an owner. Amounts are given in whole units. */
+export function household(db: Mon22rDb = memoryDatabase()) {
+  const user = createUser(db, {
+    id: "user-a",
+    telegramId: OWNER_ID,
+    homeCurrency: "RSD",
+    timeZone: "Europe/Belgrade",
+    createdAt: "2026-01-01T00:00:00.000Z",
+  });
+  rememberPerson(db, OWNER_ID, "Аня");
+  const account = (name: string, currency: string, second: number) =>
+    createAccount(db, user.id, { name, currency, createdAt: `2026-01-01T00:00:0${second}.000Z` });
+  const accounts = {
+    card: account("Карта", "RSD", 1),
+    cash: account("Наличные", "RSD", 2),
+    pounds: account("Фунты", "GBP", 3),
+  };
+  const categories = {
+    food: createCategory(db, user.id, { name: "Еда" }),
+    transport: createCategory(db, user.id, { name: "Транспорт" }),
+    home: createCategory(db, user.id, { name: "Дом" }),
+  };
+  const owner: Actor = { telegramId: OWNER_ID, role: "owner", user };
+  const member: Actor = { telegramId: MEMBER_ID, role: "member", user };
   return {
-    update_id: updateId,
-    callback_query: {
-      id: String(updateId),
-      chat_instance: "1",
-      from: { id: userId, is_bot: false, first_name: "A" },
-      data,
-      message: {
-        message_id: messageId,
-        date: 1_794_000_000,
-        chat: { id: userId, type: "private", first_name: "A" },
-        from: { id: 1, is_bot: true, first_name: "mon22r" },
-        text: "entry",
-      },
+    db,
+    user,
+    accounts,
+    categories,
+    owner,
+    member,
+    join(telegramId = MEMBER_ID, name = "Боря", now = new Date("2026-11-01T10:00:00.000Z")): void {
+      acceptInvite(db, createInvite(db, user.id, OWNER_ID, now).token, { telegramId, name }, now);
+    },
+    /** `at` is a UTC instant, or a day that then means noon UTC. The entry is written at that moment too. */
+    add(at: string, note: string, amount: number, more: Partial<RecordTransactionInput> = {}): Transaction {
+      const instant = at.length === 10 ? `${at}T12:00:00.000Z` : at;
+      return recordTransaction(db, user.id, {
+        accountId: more.currency === "GBP" ? accounts.pounds.id : accounts.card.id,
+        kind: "expense",
+        amountMinor: Math.round(amount * 100),
+        currency: "RSD",
+        occurredAt: instant,
+        createdAt: instant,
+        description: note,
+        createdBy: OWNER_ID,
+        ...more,
+      }).transaction;
     },
   };
+}
+
+/** Text of a view with ordinary spaces, after checking what every message must keep to. */
+export function readView(view: View): string {
+  expect(view.text.length).toBeLessThanOrEqual(4096);
+  const open: string[] = [];
+  for (const [, slash, tag = ""] of view.text.matchAll(/<(\/?)([^>]*)>/g)) {
+    expect(["b", "code"]).toContain(tag);
+    if (slash === "") open.push(tag);
+    else expect(open.pop()).toBe(tag);
+  }
+  expect(open).toEqual([]);
+  expect(view.text.replace(/&(?:amp|lt|gt);/g, "")).not.toContain("&");
+  for (const data of buttonData(view)) {
+    expect(Buffer.byteLength(data)).toBeLessThanOrEqual(64);
+    expect(readCallback(data)).not.toBeNull();
+  }
+  return view.text.replaceAll("\u00A0", " ");
+}
+
+export function buttonLabels(view: View): readonly (readonly string[])[] {
+  return (view.keyboard?.inline_keyboard ?? []).map((row) => row.map((item) => item.text));
+}
+
+export function buttonData(view: View): readonly string[] {
+  return (view.keyboard?.inline_keyboard ?? [])
+    .flat()
+    .flatMap((item) => ("callback_data" in item ? [item.callback_data] : []));
 }
