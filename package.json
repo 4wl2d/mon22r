@@ -12,15 +12,19 @@
     "format": "biome check --write .",
     "typecheck": "tsc -b --pretty false && tsc -p tsconfig.test.json --pretty false --noEmit",
     "test": "vitest run",
-    "verify": "pnpm check && pnpm typecheck && pnpm test && pnpm build",
+    "test:pipeline": "bash deploy/ci/test-server.sh && bash deploy/ci/check-public.sh && node --test --test-reporter=spec deploy/ci/pipeline.test.mjs",
+    "verify": "pnpm run \"/^(check|typecheck|test|test:pipeline)$/\" && pnpm build",
+    "scenario": "pnpm build && node deploy/ci/scenario.mjs",
+    "smoke": "pnpm build && node deploy/ci/smoke.mjs",
     "preview": "pnpm build && node apps/server/scripts/preview.mjs",
     "bench": "pnpm --filter @mon22r/server build && node apps/server/scripts/bench.mjs"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.7",
-    "@types/node": "^22.19.0",
+    "@biomejs/biome": "2.6.11",
+    "@types/node": "^22.20.8",
+    "playwright-core": "^1.66.0",
     "typescript": "^5.9.3",
-    "vitest": "^4.1.12"
+    "vitest": "^5.1.2"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
