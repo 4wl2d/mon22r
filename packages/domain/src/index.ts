@@ -19,8 +19,18 @@ export {
   type PullSinceInput,
   transactionFromStatementLine,
 } from "./bank.js";
+export {
+  assertRegularPayment,
+  type CategoryLimit,
+  createCategoryLimit,
+  type RegularPayment,
+  type RegularPaymentLine,
+  type RegularPaymentStatus,
+  regularPaymentApplies,
+} from "./budget.js";
 export { assertUserId, LedgerError, type LedgerErrorCode } from "./errors.js";
 export {
+  bringsExpected,
   createIncomeExpectation,
   createIncomePlan,
   DEFAULT_INCOME_MATCH_TOLERANCE,
@@ -38,10 +48,12 @@ export {
 export { assertFxRate, estimateInHomeCurrency, type FxRate, type HomeCurrencyEstimate } from "./fx.js";
 export {
   assertCurrency,
+  assertEnteredMinor,
   assertPositiveMinor,
   CURRENCY_TOKEN,
   type CurrencyCode,
   isKnownCurrency,
+  MAX_AMOUNT_MINOR,
   type Money,
   minorExponent,
   money,
@@ -58,10 +70,12 @@ export {
   type MonthRange,
   monthContaining,
   monthRange,
+  monthsBetween,
   type ZonedDateTimeInput,
   zonedDateTimeToUtc,
 } from "./month.js";
 export { noteKey } from "./notes.js";
+export { matchExpenseToPayment, monthNamed, type PaymentMatch, tellsOf } from "./payments.js";
 export {
   type CategorySpend,
   type CurrencyTotals,

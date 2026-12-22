@@ -48,7 +48,7 @@ describe("sqlite ledger", () => {
     const db = database();
     const user = createUser(db, { id: "user-a", telegramId: 101, homeCurrency: "RSD" });
     const other = createUser(db, { id: "user-b", telegramId: 202, homeCurrency: "EUR" });
-    const account = createAccount(db, user.id, { id: "acct-a", name: "Поштанска", currency: "RSD" });
+    const account = createAccount(db, user.id, { id: "acct-a", name: "Дебетовая", currency: "RSD" });
     const otherAccount = createAccount(db, other.id, { id: "acct-b", name: "Other", currency: "EUR" });
 
     const first = recordTransaction(db, user.id, {

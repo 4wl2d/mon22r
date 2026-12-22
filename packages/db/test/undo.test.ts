@@ -42,7 +42,7 @@ describe("undo", () => {
     const db = database();
     const user = createUser(db, { id: "user-a", telegramId: 1, homeCurrency: "RSD" });
     const other = createUser(db, { id: "user-b", telegramId: 2, homeCurrency: "RSD" });
-    const card = createAccount(db, user.id, { id: "card", name: "Поштанска", currency: "RSD" });
+    const card = createAccount(db, user.id, { id: "card", name: "Дебетовая", currency: "RSD" });
     const cash = createAccount(db, user.id, { id: "cash", name: "Наличные", currency: "RSD" });
     const otherCard = createAccount(db, other.id, { id: "other-card", name: "Other", currency: "RSD" });
     const otherCash = createAccount(db, other.id, { id: "other-cash", name: "Other cash", currency: "RSD" });
@@ -95,7 +95,7 @@ describe("undo", () => {
   it("undoes only the latest expense when it was inserted after a transfer", () => {
     const db = database();
     const user = createUser(db, { id: "user-a", homeCurrency: "RSD" });
-    const card = createAccount(db, user.id, { id: "card", name: "Поштанска", currency: "RSD" });
+    const card = createAccount(db, user.id, { id: "card", name: "Дебетовая", currency: "RSD" });
     const cash = createAccount(db, user.id, { id: "cash", name: "Наличные", currency: "RSD" });
     recordTransfer(db, user.id, {
       fromAccountId: card.id,
@@ -154,7 +154,7 @@ describe("undo", () => {
   it("reopens an income line when the transaction that closed it is removed", () => {
     const db = database();
     const user = createUser(db, { id: "user-a", homeCurrency: "RSD" });
-    const card = createAccount(db, user.id, { id: "card", name: "Поштанска", currency: "RSD" });
+    const card = createAccount(db, user.id, { id: "card", name: "Дебетовая", currency: "RSD" });
     const expectation = createIncomeExpectation(db, user.id, {
       id: "salary-nov",
       year: 2026,
@@ -187,7 +187,7 @@ describe("undo", () => {
     const db = database();
     const user = createUser(db, { id: "user-a", homeCurrency: "EUR" });
     const other = createUser(db, { id: "user-b", homeCurrency: "EUR" });
-    const card = createAccount(db, user.id, { id: "card", name: "Поштанска", currency: "RSD" });
+    const card = createAccount(db, user.id, { id: "card", name: "Дебетовая", currency: "RSD" });
     const foreign = createAccount(db, other.id, { id: "foreign", name: "Other", currency: "RSD" });
 
     expect(() => updateStoredUser(db, user.id, { defaultAccountId: foreign.id })).toThrow(LedgerError);

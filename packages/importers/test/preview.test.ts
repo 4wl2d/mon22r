@@ -54,7 +54,7 @@ describe("csv preview", () => {
   it("classifies new, duplicate, and skipped rows without a second dedupe table", () => {
     const db = database();
     const user = createUser(db, { id: "user-a", homeCurrency: "RSD", timeZone: "Europe/Belgrade" });
-    const account = createAccount(db, user.id, { id: "acct", name: "Поштанска", currency: "RSD" });
+    const account = createAccount(db, user.id, { id: "acct", name: "Дебетовая", currency: "RSD" });
     const isDuplicate = (externalKey: string) =>
       findTransactionByImportKey(db, user.id, "sample", externalKey) !== null;
     const first = previewCsv({ csv: sample, mapping, isDuplicate });
@@ -104,7 +104,7 @@ describe("csv preview", () => {
   it("reimports a file with no id column as nothing new", () => {
     const db = database();
     const user = createUser(db, { id: "user-a", homeCurrency: "GBP", timeZone: "Europe/Belgrade" });
-    const account = createAccount(db, user.id, { id: "uk", name: "UK", currency: "GBP" });
+    const account = createAccount(db, user.id, { id: "uk", name: "Фунты", currency: "GBP" });
     const csv = `Date,Description,Amount
 02.11.2026,"coffee, shop",-3.50
 `;

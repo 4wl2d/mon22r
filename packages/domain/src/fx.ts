@@ -116,7 +116,9 @@ function resolveFactor(from: CurrencyCode, to: CurrencyCode, rates: readonly FxR
 
 function factorBetween(from: CurrencyCode, to: CurrencyCode, rates: readonly FxRate[]): Factor | null {
   const direct = latestRate(rates, from, to);
-  if (direct) {
+  const inverse = latestRate(rates, to, from);
+  // A ledger that changed its home currency has both, and only one of them is still refreshed.
+  if (direct && (inverse === null || direct.asOf >= inverse.asOf)) {
     return {
       numerator: BigInt(direct.numerator),
       denominator: BigInt(direct.denominator),
@@ -124,7 +126,6 @@ function factorBetween(from: CurrencyCode, to: CurrencyCode, rates: readonly FxR
       source: direct.source,
     };
   }
-  const inverse = latestRate(rates, to, from);
   if (inverse) {
     return {
       numerator: BigInt(inverse.denominator),

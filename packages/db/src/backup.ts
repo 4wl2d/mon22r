@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import Database from "better-sqlite3";
 
 import type { Mon22rDb } from "./client.js";
@@ -15,6 +17,45 @@ export type DatabaseFileReport = {
   /** Newest `created_at` among transactions, to judge how fresh a backup is. */
   readonly latestTransactionAt: string | null;
 };
+
+/** What the service writes by itself or only needs for a while. Nobody would miss it after a restore. */
+const OWN_TABLES: ReadonlySet<string> = new Set([
+  "app_state",
+  "fx_rates",
+  "handled_updates",
+  "import_previews",
+  "message_links",
+  "schema_migrations",
+]);
+const OWN_COLUMNS: ReadonlySet<string> = new Set([
+  "digest_sent_on",
+  "pending_csv_json",
+  "reminded_at",
+  "reminder_sent_on",
+]);
+/** Rows that appear when a month comes or a reminder goes out, until somebody does something about them. */
+const OWN_ROWS: Readonly<Record<string, string>> = {
+  income_expectations: "plan_id IS NOT NULL AND status = 'expected'",
+  regular_payment_months: "status = 'asked'",
+};
+
+/**
+ * Differs after every change people made in any ledger, and stays the same otherwise.
+ * A table or a column that is not listed above counts, so a new one cannot be forgotten.
+ */
+export function ledgerDigest(db: Mon22rDb): string {
+  const hash = createHash("sha256");
+  const tables = db.sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all();
+  for (const table of textColumn(tables, "name")) {
+    if (OWN_TABLES.has(table)) continue;
+    hash.update(table);
+    const rows = db.sqlite.prepare(`SELECT * FROM ${table} WHERE NOT (${OWN_ROWS[table] ?? "FALSE"}) ORDER BY rowid`);
+    for (const row of rows.iterate()) {
+      hash.update(JSON.stringify(row, (column, value) => (OWN_COLUMNS.has(column) ? undefined : value)));
+    }
+  }
+  return hash.digest("hex");
+}
 
 /**
  * Writes a consistent, single-file copy of the open database with SQLite's online backup API.
