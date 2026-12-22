@@ -13,3 +13,24 @@ export function once<T extends object | boolean>(
     return found;
   };
 }
+
+/** As many characters as a few of the longest messages have. */
+const REMEMBERED = 20_000;
+
+/** The same words come up all over a message, so what one gives is kept, and forgotten once there is a lot of it. */
+export function remember<T>(read: (text: string) => T): (text: string) => T {
+  const known = new Map<string, { readonly value: T }>();
+  let length = 0;
+  return (text) => {
+    const found = known.get(text);
+    if (found !== undefined) return found.value;
+    const value = read(text);
+    if (length > REMEMBERED) {
+      known.clear();
+      length = 0;
+    }
+    known.set(text, { value });
+    length += text.length;
+    return value;
+  };
+}

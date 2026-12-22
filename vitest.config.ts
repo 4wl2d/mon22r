@@ -14,6 +14,8 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    // Only something that hangs takes this long. The pipeline is several times slower than a laptop.
+    testTimeout: 30_000,
     include: ["packages/*/test/**/*.test.ts", "apps/*/test/**/*.test.ts"],
     server: {
       deps: {

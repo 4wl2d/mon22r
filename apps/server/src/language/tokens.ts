@@ -1,3 +1,4 @@
+import { remember } from "./once.js";
 import { mended } from "./typos.js";
 
 /**
@@ -82,7 +83,7 @@ export const LONGEST_ENTRY = 100;
 /** Key of the letter in `180к`. A separate `к` keeps its own key, because it may be the preposition. */
 export const THOUSANDS = "k";
 
-export function tokenize(text: string): readonly Token[] {
+export const tokenize = remember((text: string): readonly Token[] => {
   const tokens: Token[] = [];
   const tokenOf = (part: string, kind: Token["kind"], spaced: boolean, key = keyOf(part)): Token => {
     return { text: part, key, kind, index: tokens.length, spaced };
@@ -138,7 +139,7 @@ export function tokenize(text: string): readonly Token[] {
       else add(part, "word", index === 0 && spaced);
     }
   }
-}
+});
 
 /** Whether nothing was removed between the token at `index` and the one before it. */
 export function followsPrevious(tokens: readonly Token[], index: number): boolean {

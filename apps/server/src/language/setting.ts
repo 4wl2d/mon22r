@@ -3,6 +3,7 @@ import type { KnownAccount, KnownCategory, ReadingContext } from "../intents.js"
 import { currencyWord } from "./currencies.js";
 import { accountWord, agree, isAccountWord, looksLikeAdjective, stemOf } from "./forms.js";
 import { isExactThing } from "./goods.js";
+import { remember } from "./once.js";
 import { joinTokens, type Token, tokenize, without } from "./tokens.js";
 import { PREPOSITIONS, table } from "./words.js";
 
@@ -114,12 +115,10 @@ const SPELLED = table<string>({
 /** `сберовской`, `тинькоффской`, `втбшной`, `сберкарты`: a bank by the names people make of it. */
 const OF_BANK = /(?<=\p{L}{3})(?:овск|(?<=ф)ск|шн|-?карт)$/u;
 
-function isOfBank(stem: string): boolean {
-  return OF_BANK.test(stem) && isBankName(stem.replace(OF_BANK, ""));
-}
+const isOfBank = remember((stem) => OF_BANK.test(stem) && isBankName(stem.replace(OF_BANK, "")));
 
 /** `тиньк`, `тинькова` and `Tinkoff`, `револют` and `Revolut`: how a name sounds, whatever letters it is written in. */
-function soundOf(said: string): string {
+const soundOf = remember((said: string): string => {
   const stem = isOfBank(said) ? said.replace(OF_BANK, "") : said;
   const name = SPELLED[stem] ?? stem.replace(/(?<=\p{L}{3})-?(?:банк|bank)$/u, "");
   const letters = [...name].map((letter) => LETTERS[letter] ?? letter).join("");
@@ -127,7 +126,7 @@ function soundOf(said: string): string {
     .replace(/(.)\1/g, "$1")
     .replace("ai", "ei")
     .replace(/(?<=.{3})[aeiouy]$/, "");
-}
+});
 
 const BANKS = new Map(
   "тинькофф сбер альфа райффайзен втб газпромбанк интеза revolut wise payoneer paypal bunq monobank приватбанк erste unicredit binance bybit"
