@@ -113,11 +113,11 @@ snapshot_database() {
     result="$(tool "$IMAGE" backup pre-deploy)" || return 1
     BACKUP_FILE="$(printf '%s' "$result" | sed -n 's/.*"file":"\([^"]*\)".*/\1/p')"
     [[ -n "$BACKUP_FILE" ]] || return 1
-    own_backups "$IMAGE" || return 1
     log "pre-deploy backup written: $(basename "$BACKUP_FILE")"
   else
     log "no database yet; skipping the pre-deploy backup"
   fi
+  own_backups "$IMAGE" || return 1
 }
 
 # 4. Switch, and 5. accept the release only when it reports healthy as this exact version, inside the container

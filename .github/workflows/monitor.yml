@@ -24,12 +24,15 @@ jobs:
         env:
           HEALTHCHECK_URL: ${{ secrets.HEALTHCHECK_URL }}
         run: |
-          body=""
           for attempt in 1 2 3; do
-            if body="$(curl -fsS --max-time 15 "$HEALTHCHECK_URL")" && [[ "$body" == *'"ok":true'* ]]; then
+            code=0
+            # Without -S: curl's own message names the host, and GitHub masks only the address as a whole.
+            body="$(curl -fs --max-time 15 "$HEALTHCHECK_URL")" || code=$?
+            if [[ "$body" == *'"ok":true'* ]]; then
               echo "healthy on attempt $attempt: $body"
               exit 0
             fi
+            echo "not healthy on attempt $attempt, curl exit code $code"
             sleep 20
           done
           echo "::error::The service did not report healthy in three attempts. Last answer: ${body:0:200}"

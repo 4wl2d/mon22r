@@ -1,0 +1,18 @@
+# Which changed files put which label on a pull request. What kind of change it is (enhancement, bug) is for a
+# person to say; Dependabot labels its own.
+mini-app:
+  - changed-files:
+      - any-glob-to-any-file: apps/miniapp/src/**
+bot:
+  - changed-files:
+      - any-glob-to-any-file: [apps/server/src/**, packages/*/src/**]
+deployment:
+  - changed-files:
+      - any-glob-to-any-file: [Dockerfile, .dockerignore, deploy/compose.yml, deploy/Caddyfile, deploy/server/**]
+ci:
+  - changed-files:
+      - any-glob-to-any-file: [.github/workflows/**, .github/dependabot.yml, deploy/ci/**]
+# Only when nothing else changed: most changes touch the docs along the way.
+documentation:
+  - changed-files:
+      - all-globs-to-all-files: "{docs/**,*.md,.github/*.md,.github/ISSUE_TEMPLATE/**}"

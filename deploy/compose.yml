@@ -1,10 +1,10 @@
 # Production stack: the application and Caddy in front of it.
-# Run it through /opt/mon22r/bin/compose, which supplies MON22R_IMAGE from the current release.
+# Run it through /opt/mon22r/bin/compose.sh, which supplies MON22R_IMAGE from the current release.
 name: mon22r
 
 services:
   app:
-    image: ${MON22R_IMAGE:?MON22R_IMAGE is not set. Use /opt/mon22r/bin/compose instead of calling docker compose directly}
+    image: ${MON22R_IMAGE:?MON22R_IMAGE is not set. Use /opt/mon22r/bin/compose.sh instead of calling docker compose directly}
     pull_policy: never
     restart: unless-stopped
     init: true
@@ -48,7 +48,7 @@ services:
         max-file: "5"
 
   caddy:
-    image: caddy:2.11.9-alpine@sha256:0bbb055bda6793c999bde78b1b5ce3e89f829fb031af2cf50056ea1246559fee
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     restart: unless-stopped
     depends_on:
       - app

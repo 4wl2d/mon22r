@@ -1,33 +1,43 @@
 version: 2
+
+# Quiet on purpose: once a month one pull request with everything small, and the majors one by one.
+# Fixes for known vulnerabilities do not wait for this schedule: they are Dependabot security updates.
 updates:
   - package-ecosystem: npm
     directory: /
     schedule:
-      interval: weekly
-      day: monday
-      time: "08:00"
-      timezone: Europe/Belgrade
-    open-pull-requests-limit: 5
-    labels: [dependencies]
-    groups:
-      runtime-minor-patch:
-        dependency-type: production
-        update-types: [minor, patch]
-      tooling-minor-patch:
-        dependency-type: development
-        update-types: [minor, patch]
-  - package-ecosystem: github-actions
-    directory: /
-    schedule:
-      interval: weekly
-      day: monday
+      interval: monthly
       time: "08:00"
       timezone: Europe/Belgrade
     open-pull-requests-limit: 3
-    labels: [dependencies, ci]
+    labels: [dependencies]
+    # A version that turns out to be broken or hijacked is usually withdrawn within days.
+    cooldown:
+      default-days: 7
     groups:
-      actions-minor-patch:
+      packages:
         update-types: [minor, patch]
+    ignore:
+      # The types describe the Node version production runs on and move together with it.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+      time: "08:00"
+      timezone: Europe/Belgrade
+    open-pull-requests-limit: 1
+    labels: [dependencies, ci]
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Images are looked at weekly: a new digest carries fixes of the operating system, and no security update
+  # would come for those by itself.
   - package-ecosystem: docker
     directory: /
     schedule:
@@ -35,13 +45,14 @@ updates:
       day: monday
       time: "08:00"
       timezone: Europe/Belgrade
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 1
     labels: [dependencies, deployment]
     ignore:
-      # The runtime stays on a long-term-support line. Moving to the next one is a deliberate change,
-      # made together with the Node versions the pipeline tests.
+      # Production stays on a long-term-support line, and moving to the next one is a deliberate change made
+      # together with .nvmrc and the versions the pipeline tests. So no major of Node is proposed at all.
       - dependency-name: node
         update-types: ["version-update:semver-major"]
+
   - package-ecosystem: docker-compose
     directory: /deploy
     schedule:
@@ -49,5 +60,5 @@ updates:
       day: monday
       time: "08:00"
       timezone: Europe/Belgrade
-    open-pull-requests-limit: 2
+    open-pull-requests-limit: 1
     labels: [dependencies, deployment]
