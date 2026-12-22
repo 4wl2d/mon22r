@@ -1,481 +1,347 @@
-import type {
-  CategorySpend,
-  CurrencyTotals,
-  ExpectationStatus,
-  HomeCurrencyEstimate,
-  IncomeExpectation,
-  IncomePlan,
-} from "@mon22r/domain";
-import { type FormEvent, useState } from "react";
+import type { CurrencyTotals, HomeCurrencyEstimate } from "@mon22r/domain";
+import { useState } from "react";
 
-import type { Ledger } from "./App";
-import { errorText, getMonth, type MonthView, updateExpectationStatus, updatePlan } from "./api";
+import { getMonth, type MonthView } from "./api";
+import { categoryName, personName } from "./entries";
 import {
   compareMonths,
+  dayOfMonth,
   formatAmount,
+  formatDay,
   formatMinor,
-  formatMinorInput,
-  formatRateDate,
   formatShare,
   formatSignedAmount,
   type MonthPoint,
   monthKey,
-  parseMinorInput,
+  monthOfDay,
+  shareWidth,
 } from "./format";
-import { invalidate, useQuery } from "./store";
-import { canReturnToChat, hapticError, hapticSuccess, openExternal, returnToChat } from "./telegram";
-import {
-  accountLabel,
-  ConfirmButton,
-  categoryLabel,
-  FieldError,
-  Icon,
-  MonthSwitcher,
-  Notice,
-  Sheet,
-  Skeleton,
-  showToast,
-} from "./ui";
+import { useSession } from "./ledger";
+import { MonthChart } from "./MonthChart";
+import { MonthPlans } from "./MonthPlans";
+import { comparisonLine, estimatedComparison, spendingCurrencies } from "./month";
+import { useQuery } from "./store";
+import { openExternal } from "./telegram";
+import { Chips, figureSize, MonthSwitcher, Notice, Skeleton, Stale } from "./ui";
 
-const STATUS_LABEL: Record<ExpectationStatus, string> = {
-  expected: "ожидается",
-  received: "пришло",
-  partial: "пришло частично",
-  skipped: "не будет",
-};
+export const RATES_URL = "https://www.exchangerate-api.com";
 
-const STATUS_TAG: Record<ExpectationStatus, string> = {
-  expected: "tag",
-  received: "tag positive",
-  partial: "tag accent",
-  skipped: "tag",
-};
-
-const STATUSES = ["expected", "received", "partial", "skipped"] as const;
-
-export function MonthScreen({
-  ledger,
-  point,
-  today,
-  onMonth,
-  onOpenCategory,
-}: {
-  ledger: Ledger;
-  point: MonthPoint;
-  today: MonthPoint;
-  onMonth: (point: MonthPoint) => void;
-  onOpenCategory: (categoryId: string | null) => void;
-}) {
+export function MonthScreen({ point, onMonth }: { point: MonthPoint; onMonth: (point: MonthPoint) => void }) {
+  const { today } = useSession();
   const key = monthKey(point);
   const query = useQuery(`month:${key}`, () => getMonth(key), "Не удалось загрузить месяц.");
   const view = query.data;
-
   return (
     <section>
-      <header className="topbar">
-        <MonthSwitcher point={point} today={today} busy={query.loading} onChange={onMonth} />
-      </header>
-      <div className="stack">
-        {view === undefined && query.error === null ? <Skeleton blocks={[176, 260, 96]} /> : null}
-        {query.error !== null ? (
-          <Notice tone="problem" text={query.error} action={{ label: "Повторить", onClick: query.reload }} />
-        ) : null}
-        {view !== undefined ? (
-          <>
-            <Overview
-              view={view}
-              ledger={ledger}
-              future={compareMonths(point, today) > 0}
-              onOpenCategory={onOpenCategory}
-            />
-            <Expected
-              view={view}
-              ledger={ledger}
-              upcoming={compareMonths(point, today) >= 0}
-              onChanged={() => invalidate("month:")}
-              onView={(next) => query.update(next)}
-            />
-          </>
-        ) : null}
-      </div>
+      <MonthSwitcher point={point} today={monthOfDay(today)} busy={query.loading} onChange={onMonth} />
+      {view !== undefined ? (
+        <div className="stack wide" key={key}>
+          {query.error === null ? null : <Stale error={query.error} onRetry={query.reload} />}
+          <Overview view={view} point={point} />
+        </div>
+      ) : query.error !== null ? (
+        <Notice tone="problem" text={query.error} action={{ label: "Повторить", onClick: query.reload }} />
+      ) : (
+        <Skeleton blocks={[132, 96, 190, 260]} />
+      )}
     </section>
   );
 }
 
-function Overview({
-  view,
-  ledger,
-  future,
-  onOpenCategory,
-}: {
-  view: MonthView;
-  ledger: Ledger;
-  future: boolean;
-  onOpenCategory: (categoryId: string | null) => void;
-}) {
+function Overview({ view, point }: { view: MonthView; point: MonthPoint }) {
+  const { ledger } = useSession();
   const home = ledger.user.homeCurrency;
-  // The home currency first, the rest in the order the server gives them.
-  const totals = [...view.totalsByCurrency].sort(
-    (left, right) => Number(right.currency === home) - Number(left.currency === home),
-  );
-  if (totals.length === 0) {
-    if (future) return <Notice text="Этот месяц ещё не начался." />;
-    return (
-      <Notice
-        title="Записей пока нет"
-        text={
-          <>
-            Напишите боту в чате, например <span className="example">кофе 350</span>
-          </>
-        }
-        action={canReturnToChat() ? { label: "Перейти в чат", onClick: returnToChat } : undefined}
-      />
-    );
-  }
-  const expense = view.expenseInHomeCurrency;
-  const income = view.incomeInHomeCurrency;
-  const net = view.estimateInHomeCurrency;
-  const headline = expense !== null && income !== null && net !== null ? { expense, income, net } : null;
-  // With one currency, and that the home one, the headline is exact and already says what the card would.
-  const exact = headline !== null && !headline.net.usedConversion;
+  const currencies = spendingCurrencies(view, home);
+  const headline = headlineOf(view);
   return (
     <>
-      {headline ? <Headline {...headline} /> : null}
-      <section>
-        <h2 className="section-label">{exact ? "Категории расходов" : "По валютам"}</h2>
-        <div className="stack tight">
-          {net === null ? (
-            <p className="section-note">Для общего итога в {home} не хватает курса, поэтому суммы только по валютам.</p>
-          ) : null}
-          {totals.map((row) => (
-            <CurrencyCard
-              key={row.currency}
-              totals={row}
-              withTotals={!exact}
-              spend={view.categorySpend.filter((item) => item.currency === row.currency)}
-              ledger={ledger}
-              onOpenCategory={onOpenCategory}
-            />
-          ))}
-        </div>
-      </section>
+      {view.entries === 0 ? <EmptyMonth point={point} /> : null}
+      {headline === null ? null : (
+        <Headline
+          {...headline}
+          comparison={
+            headline.exact ? comparisonLine(view, headline.currency, point) : estimatedComparison(view, point)
+          }
+        />
+      )}
+      {view.entries > 0 && headline === null ? (
+        <p className="section-note">Для общего итога в {home} не хватает курса, поэтому суммы только по валютам.</p>
+      ) : null}
+      {view.totalsByCurrency.length > 1 || headline?.exact === false ? (
+        <CurrencyTable totals={view.totalsByCurrency} home={home} />
+      ) : null}
+      <MonthPlans view={view} point={point} />
+      {currencies.length > 0 ? (
+        <Spending view={view} point={point} currencies={currencies} compared={headline?.exact === true} />
+      ) : null}
     </>
   );
 }
 
-/**
- * The month at a glance: what was spent, what came in, and the difference, in the home currency.
- * With several currencies these are estimates at the day's rate, and are labeled as such.
- */
-function Headline({
-  expense,
-  income,
-  net,
-}: {
-  expense: HomeCurrencyEstimate;
-  income: HomeCurrencyEstimate;
-  net: HomeCurrencyEstimate;
-}) {
-  const currency = net.currency;
+function EmptyMonth({ point }: { point: MonthPoint }) {
+  const { today, addEntry } = useSession();
+  const distance = compareMonths(point, monthOfDay(today));
+  if (distance > 0) return <Notice text="Этот месяц ещё не начался." />;
+  if (distance < 0) return <Notice text="В этом месяце записей нет." />;
   return (
-    <section className="card hero">
-      <h2 className="eyebrow">{net.usedConversion ? `Расходы · оценка в ${currency}` : "Расходы"}</h2>
-      <p className="hero-number">
-        {formatAmount(expense.minor, currency)}
+    <Notice
+      title="Пока ни одной записи"
+      text="Запишите первую трату: сумма и на что. Остальное подставится само."
+      action={{ label: "Добавить запись", onClick: () => addEntry() }}
+    />
+  );
+}
+
+type HeadlineFigures = {
+  readonly currency: string;
+  readonly expenseMinor: number;
+  readonly incomeMinor: number;
+  readonly netMinor: number;
+  /** One currency, counted exactly. Otherwise an estimate at the day's rate. */
+  readonly exact: boolean;
+  readonly asOf: string | null;
+};
+
+/** The month in one figure: exact while everything is in the home currency, otherwise estimated in it. */
+function headlineOf(view: MonthView): HeadlineFigures | null {
+  const { expenseInHomeCurrency: expense, incomeInHomeCurrency: income, estimateInHomeCurrency: net } = view;
+  const [only] = view.totalsByCurrency;
+  if (only === undefined) return null;
+  if (expense === null || income === null || net === null) {
+    return view.totalsByCurrency.length === 1 ? exactFigures(only) : null;
+  }
+  return {
+    currency: net.currency,
+    expenseMinor: expense.minor,
+    incomeMinor: income.minor,
+    netMinor: net.minor,
+    exact: !isEstimate(net),
+    asOf: net.asOf,
+  };
+}
+
+function isEstimate(figure: HomeCurrencyEstimate): boolean {
+  return figure.usedConversion;
+}
+
+function exactFigures({ currency, expenseMinor, incomeMinor }: CurrencyTotals): HeadlineFigures {
+  return { currency, expenseMinor, incomeMinor, netMinor: incomeMinor - expenseMinor, exact: true, asOf: null };
+}
+
+function Headline({
+  currency,
+  expenseMinor,
+  incomeMinor,
+  netMinor,
+  exact,
+  asOf,
+  comparison,
+}: HeadlineFigures & { comparison: string }) {
+  const figure = formatAmount(expenseMinor, currency);
+  return (
+    <section className="hero">
+      <h2 className="eyebrow">{exact ? "Расходы" : "Расходы, примерно"}</h2>
+      <p className="hero-number" data-size={figureSize(figure)}>
+        {figure}
         <span className="hero-code">{currency}</span>
       </p>
+      {comparison === "" ? null : <p className="hero-line">{comparison}</p>}
       <dl className="stats">
         <div>
           <dt>Доходы</dt>
-          <dd className={income.minor > 0 ? "positive" : undefined}>{formatSignedAmount(income.minor, currency)}</dd>
+          <dd className={incomeMinor > 0 ? "positive" : undefined}>{formatSignedAmount(incomeMinor, currency)}</dd>
         </div>
         <div>
-          <dt>Итог месяца</dt>
-          <dd>{formatSignedAmount(net.minor, currency)}</dd>
+          <dt>Разница</dt>
+          <dd>{formatSignedAmount(netMinor, currency)}</dd>
         </div>
       </dl>
-      {net.usedConversion ? (
+      {exact ? null : (
         <p className="caption">
-          Все валюты пересчитаны{net.asOf ? ` по курсу на ${formatRateDate(net.asOf)}` : ""}
-          {" · "}
-          <button type="button" className="link" onClick={() => openExternal("https://www.exchangerate-api.com")}>
+          Все валюты пересчитаны{asOf ? ` по курсу на ${formatDay(asOf)}` : ""}:{" "}
+          <button type="button" className="link" onClick={() => openExternal(RATES_URL)}>
             Rates By Exchange Rate API
           </button>
         </p>
-      ) : null}
+      )}
     </section>
   );
 }
 
-function CurrencyCard({
-  totals,
-  withTotals,
-  spend,
-  ledger,
-  onOpenCategory,
-}: {
-  totals: CurrencyTotals;
-  withTotals: boolean;
-  spend: readonly CategorySpend[];
-  ledger: Ledger;
-  onOpenCategory: (categoryId: string | null) => void;
-}) {
-  const currency = totals.currency;
-  const rows = [...spend]
-    .filter((row) => row.spentMinor !== 0)
-    .sort((left, right) => right.spentMinor - left.spentMinor);
-  const peak = rows.reduce((max, row) => Math.max(max, row.spentMinor), 0);
-  const spent = rows.reduce((sum, row) => sum + Math.max(0, row.spentMinor), 0);
-  if (!withTotals && rows.length === 0) {
-    return <p className="section-note">В этом месяце расходов нет.</p>;
-  }
+/** The exact sums behind the estimate. */
+function CurrencyTable({ totals, home }: { totals: readonly CurrencyTotals[]; home: string }) {
+  const rows = [...totals].sort((left, right) => Number(right.currency === home) - Number(left.currency === home));
+  const cell = (minor: number, currency: string) => (minor === 0 ? "—" : formatAmount(minor, currency));
   return (
-    <section className="card">
-      {withTotals ? (
-        <>
-          <div className="currency-head">
-            <h3 className="currency-code">{currency}</h3>
-            <span className="amount">{formatSignedAmount(totals.incomeMinor - totals.expenseMinor, currency)}</span>
-          </div>
-          <p className="currency-flows">
-            <span>
-              расходы <b>{formatAmount(totals.expenseMinor, currency)}</b>
-            </span>
-            <span>
-              доходы <b>{formatAmount(totals.incomeMinor, currency)}</b>
-            </span>
-          </p>
-        </>
-      ) : null}
-      {rows.length > 0 ? (
-        <ul className={withTotals ? "bars" : "bars alone"}>
-          {rows.map((row) => {
-            const width = peak > 0 && row.spentMinor > 0 ? Math.max(2, (row.spentMinor / peak) * 100) : 0;
-            return (
-              <li key={row.categoryId ?? "none"}>
-                <button
-                  type="button"
-                  className={row.categoryId === null ? "bar-row todo" : "bar-row"}
-                  onClick={() => onOpenCategory(row.categoryId)}
-                >
-                  <span className="bar-name">{categoryLabel(ledger.categories, row.categoryId)}</span>
-                  <span>{formatAmount(row.spentMinor, currency)}</span>
-                  <span className="bar-share">{formatShare(row.spentMinor, spent)}</span>
-                  <span className="bar-track" aria-hidden="true">
-                    <span className="bar-fill" style={{ width: `${width}%` }} />
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      ) : null}
+    <section className="card padded">
+      <table className="figures">
+        <caption className="visually-hidden">Точные суммы по валютам</caption>
+        <thead>
+          <tr>
+            <th scope="col">Валюта</th>
+            <th scope="col">Расходы</th>
+            <th scope="col">Доходы</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.currency}>
+              <th scope="row">{row.currency}</th>
+              <td>{cell(row.expenseMinor, row.currency)}</td>
+              <td className={row.incomeMinor > 0 ? "positive" : undefined}>{cell(row.incomeMinor, row.currency)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </section>
   );
 }
 
-function Expected({
+/** Where the money went, in one currency at a time: by day, by category, by person. */
+function Spending({
   view,
-  ledger,
-  upcoming,
-  onChanged,
-  onView,
+  point,
+  currencies,
+  compared,
 }: {
   view: MonthView;
-  ledger: Ledger;
-  upcoming: boolean;
-  onChanged: () => void;
-  onView: (next: (current: MonthView) => MonthView) => void;
+  point: MonthPoint;
+  currencies: readonly string[];
+  /** The comparison with the month before is said already, next to the headline. */
+  compared: boolean;
 }) {
-  const [openId, setOpenId] = useState<string | null>(null);
-  const open = view.expectations.find((item) => item.id === openId) ?? null;
-  if (view.expectations.length === 0 && !upcoming) return null;
+  const [chosen, setChosen] = useState<string | null>(null);
+  const { showEntries } = useSession();
+  const currency = currencies.find((item) => item === chosen) ?? currencies[0] ?? "";
+  const comparison = compared ? "" : comparisonLine(view, currency, point);
   return (
     <section>
-      <h2 className="section-label">Ожидаемые доходы</h2>
-      {view.expectations.length > 0 ? (
-        <div className="card rows">
-          {view.expectations.map((expectation) => (
-            <button
-              key={expectation.id}
-              type="button"
-              className={expectation.status === "skipped" ? "row quiet" : "row"}
-              onClick={() => setOpenId(expectation.id)}
-            >
-              <span className="row-title">{expectation.name}</span>
-              <span className="amount">{formatMinor(expectation.expectedMinor, expectation.currency)}</span>
-              <span className="row-meta">
-                {expectation.dayOfMonth}-го · {accountLabel(ledger.accounts, expectation.accountId)}
-                <span className={STATUS_TAG[expectation.status]}>{STATUS_LABEL[expectation.status]}</span>
-              </span>
-            </button>
-          ))}
+      <h2 className="section-head">{currencies.length > 1 ? "Расходы подробно" : `Расходы в ${currency}`}</h2>
+      {currencies.length > 1 ? (
+        <div className="section-chips">
+          <Chips
+            options={currencies.map((code) => ({ id: code, label: code }))}
+            value={currency}
+            label="Валюта расходов"
+            wrap
+            onChange={setChosen}
+          />
         </div>
       ) : null}
-      <p className="section-note">
-        Новый план добавляется в чате: <span className="example">план зп 180000 5</span>
-      </p>
-      {open ? (
-        <ExpectationSheet
-          expectation={open}
-          plan={view.plans.find((plan) => plan.id === open.planId) ?? null}
-          ledger={ledger}
-          onClose={() => setOpenId(null)}
-          onExpectation={(next) =>
-            onView((current) => ({
-              ...current,
-              expectations: current.expectations.map((item) => (item.id === next.id ? next : item)),
-            }))
-          }
-          onChanged={onChanged}
+      <div className="stack">
+        <MonthChart
+          key={currency}
+          view={view}
+          currency={currency}
+          point={point}
+          comparison={comparison}
+          onOpenDay={(day) => showEntries({ day: dayOfMonth(point, day) }, point)}
         />
-      ) : null}
+        <CategoryBars view={view} currency={currency} point={point} />
+        <PeopleBars view={view} currency={currency} point={point} />
+      </div>
     </section>
   );
 }
 
-function ExpectationSheet({
-  expectation,
-  plan,
-  ledger,
-  onClose,
-  onExpectation,
-  onChanged,
-}: {
-  expectation: IncomeExpectation;
-  plan: IncomePlan | null;
-  ledger: Ledger;
-  onClose: () => void;
-  onExpectation: (expectation: IncomeExpectation) => void;
-  onChanged: () => void;
-}) {
-  const [error, setError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [amount, setAmount] = useState(formatMinorInput(expectation.expectedMinor, expectation.currency));
-  const untouched = expectation.status === "expected" && expectation.receivedMinor === 0;
-
-  async function run(action: () => Promise<void>, done: string, fallback: string) {
-    setSaving(true);
-    setError("");
-    try {
-      await action();
-      hapticSuccess();
-      showToast(done);
-      onClose();
-    } catch (caught) {
-      hapticError();
-      setError(errorText(caught, fallback));
-      setSaving(false);
-    }
-  }
-
-  function saveAmount(event: FormEvent) {
-    event.preventDefault();
-    if (plan === null) return;
-    const minor = parseMinorInput(amount, plan.currency);
-    if (minor === null) {
-      setError("Сумма не читается.");
-      return;
-    }
-    if (minor <= 0) {
-      setError("Сумма должна быть больше нуля.");
-      return;
-    }
-    if (minor === expectation.expectedMinor) {
-      onClose();
-      return;
-    }
-    void run(
-      async () => {
-        await updatePlan(plan.id, { amountMinor: minor, currency: plan.currency });
-        // Open lines of this plan follow the new amount in every month, so every cached month is outdated.
-        onChanged();
-      },
-      "Сумма плана обновлена",
-      "Не удалось сохранить сумму.",
-    );
-  }
-
-  const details = [`${expectation.dayOfMonth}-го числа`, accountLabel(ledger.accounts, expectation.accountId)];
-  if (plan?.recurrence === "monthly") details.push("каждый месяц");
-
+function CategoryBars({ view, currency, point }: { view: MonthView; currency: string; point: MonthPoint }) {
+  const { ledger, showEntries } = useSession();
+  const rows = view.categorySpend
+    .filter((row) => row.currency === currency && row.spentMinor !== 0)
+    .sort((left, right) => right.spentMinor - left.spentMinor);
+  const total = rows.reduce((sum, row) => sum + Math.max(0, row.spentMinor), 0);
+  if (rows.length === 0) return null;
   return (
-    <Sheet title={expectation.name} onClose={onClose}>
-      <div className="sheet-lead">
-        <p className="sheet-amount">{formatMinor(expectation.expectedMinor, expectation.currency)}</p>
-        <p className="muted">{details.join(" · ")}</p>
-        {expectation.receivedMinor > 0 && expectation.status !== "received" ? (
-          <p className="muted">Уже пришло {formatMinor(expectation.receivedMinor, expectation.currency)}</p>
-        ) : null}
-      </div>
-      <div className="field">
-        <span className="field-label">В этом месяце</span>
-        <div className="card rows">
-          {STATUSES.map((status) => (
-            <button
-              key={status}
-              type="button"
-              className="option"
-              aria-pressed={status === expectation.status}
-              disabled={saving}
-              onClick={() => {
-                if (status === expectation.status) {
-                  onClose();
-                  return;
-                }
-                void run(
-                  async () => onExpectation(await updateExpectationStatus(expectation.id, status)),
-                  `${expectation.name}: ${STATUS_LABEL[status]}`,
-                  "Не удалось сохранить статус.",
-                );
-              }}
+    <section className="card">
+      <h3 className="card-title">По категориям</h3>
+      <ul className="bars">
+        {rows.map((row) => (
+          <li key={row.categoryId ?? "none"}>
+            <BarRow
+              name={categoryName(ledger.categories, row.categoryId)}
+              todo={row.categoryId === null}
+              minor={row.spentMinor}
+              total={total}
+              currency={currency}
+              onOpen={() => showEntries({ categoryId: row.categoryId ?? "none" }, point)}
             >
-              <span>{STATUS_LABEL[status]}</span>
-              {status === expectation.status ? <Icon name="check" /> : null}
-            </button>
-          ))}
-        </div>
-      </div>
-      {plan !== null && untouched ? (
-        <form className="field" onSubmit={saveAmount}>
-          <label className="field-label" htmlFor="plan-amount">
-            Сумма плана, {plan.currency}
-          </label>
-          <div className="inline-form">
-            <input
-              id="plan-amount"
-              value={amount}
-              inputMode="decimal"
-              maxLength={20}
-              autoComplete="off"
-              enterKeyHint="done"
-              disabled={saving}
-              onChange={(event) => setAmount(event.target.value)}
+              <LimitNote view={view} categoryId={row.categoryId} currency={currency} />
+            </BarRow>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** What is left of the category's limit. It asks for attention from 80% on. */
+function LimitNote({ view, categoryId, currency }: { view: MonthView; categoryId: string | null; currency: string }) {
+  const limit = view.limits.find((item) => item.categoryId === categoryId && item.currency === currency);
+  if (limit === undefined) return null;
+  const left = limit.amountMinor - limit.spentMinor;
+  const state = left < 0 ? "over" : limit.spentMinor * 10 >= limit.amountMinor * 8 ? "near" : "fine";
+  return (
+    <span className={`bar-note ${state}`}>
+      {left < 0
+        ? `лимит ${formatAmount(limit.amountMinor, currency)} превышен на ${formatMinor(-left, currency)}`
+        : `осталось ${formatAmount(left, currency)} из ${formatMinor(limit.amountMinor, currency)}`}
+    </span>
+  );
+}
+
+function PeopleBars({ view, currency, point }: { view: MonthView; currency: string; point: MonthPoint }) {
+  const { ledger, showEntries } = useSession();
+  const rows = view.byPerson
+    .filter((row) => row.currency === currency && row.expenseMinor !== 0)
+    .sort((left, right) => right.expenseMinor - left.expenseMinor);
+  const total = rows.reduce((sum, row) => sum + Math.max(0, row.expenseMinor), 0);
+  if (rows.length === 0) return null;
+  return (
+    <section className="card">
+      <h3 className="card-title">Кто сколько потратил</h3>
+      <ul className="bars">
+        {rows.map((row) => (
+          <li key={row.telegramId}>
+            <BarRow
+              name={personName(ledger.people, row.telegramId, ledger.person.telegramId)}
+              minor={row.expenseMinor}
+              total={total}
+              currency={currency}
+              onOpen={() => showEntries({ personId: row.telegramId }, point)}
             />
-            <button type="submit" className="button compact" disabled={saving}>
-              Сохранить
-            </button>
-          </div>
-        </form>
-      ) : null}
-      <FieldError text={error} />
-      {plan !== null ? (
-        <ConfirmButton
-          label="Больше не ждать этот доход"
-          confirmLabel="Убрать из следующих месяцев"
-          disabled={saving}
-          onConfirm={() =>
-            void run(
-              async () => {
-                await updatePlan(plan.id, { active: false });
-                onChanged();
-              },
-              "План остановлен",
-              "Не удалось убрать план.",
-            )
-          }
-        />
-      ) : null}
-    </Sheet>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function BarRow({
+  name,
+  minor,
+  total,
+  currency,
+  todo = false,
+  onOpen,
+  children,
+}: {
+  name: string;
+  minor: number;
+  total: number;
+  currency: string;
+  todo?: boolean;
+  onOpen: () => void;
+  children?: React.ReactNode;
+}) {
+  return (
+    <button type="button" className={todo ? "bar-row todo" : "bar-row"} onClick={onOpen}>
+      <span className="bar-name">{name}</span>
+      <span className="amount">{formatAmount(minor, currency)}</span>
+      <span className="bar-share">{formatShare(minor, total)}</span>
+      <span className="bar-track" aria-hidden="true">
+        <span className="bar-fill" style={{ width: `${shareWidth(minor, total)}%` }} />
+      </span>
+      {children}
+    </button>
   );
 }

@@ -1,3 +1,8 @@
+/** Between groups of digits and before a currency code: the number never breaks across lines. */
+const GROUP = "\u00A0";
+/** The server takes at most 10^13 minor units, so a field stops at 13 digits with the decimals counted in. */
+const MAX_DIGITS = 13;
+
 const ZERO_DECIMAL = new Set(["CLP", "ISK", "JPY", "KRW", "UGX", "VND", "XAF", "XOF"]);
 const THREE_DECIMAL = new Set(["BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"]);
 
@@ -31,6 +36,23 @@ const GENITIVE = [
   "декабря",
 ] as const;
 
+const PREPOSITIONAL = [
+  "январе",
+  "феврале",
+  "марте",
+  "апреле",
+  "мае",
+  "июне",
+  "июле",
+  "августе",
+  "сентябре",
+  "октябре",
+  "ноябре",
+  "декабре",
+] as const;
+
+const WEEKDAYS = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"] as const;
+
 export type MonthPoint = {
   readonly year: number;
   readonly month: number;
@@ -61,13 +83,37 @@ export function addMonths(point: MonthPoint, delta: number): MonthPoint {
   return { year: Math.floor(index / 12), month: (index % 12) + 1 };
 }
 
-export function currentMonth(timeZone: string, now = new Date()): MonthPoint {
-  const zoned = zonedParts(now, timeZone) ?? zonedParts(now, "UTC");
-  if (!zoned) return { year: now.getUTCFullYear(), month: now.getUTCMonth() + 1 };
-  return { year: zoned.year, month: zoned.month };
+export function daysInMonth(point: MonthPoint): number {
+  return new Date(Date.UTC(point.year, point.month, 0)).getUTCDate();
 }
 
-export function isTimeZone(value: string): boolean {
+/** `2026-11`, 5 -> `2026-11-05`. */
+export function dayOfMonth(point: MonthPoint, day: number): string {
+  return `${monthKey(point)}-${String(day).padStart(2, "0")}`;
+}
+
+export function monthOfDay(day: string): MonthPoint {
+  return { year: Number(day.slice(0, 4)), month: Number(day.slice(5, 7)) };
+}
+
+/** The calendar day it is now in the ledger's time zone. */
+export function todayIn(timeZone: string, now = new Date()): string {
+  return dayKey(now.toISOString(), timeZone);
+}
+
+/** Moves a calendar day `YYYY-MM-DD` by whole days. */
+export function addDays(day: string, delta: number): string {
+  const date = new Date(`${day}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() + delta);
+  return date.toISOString().slice(0, 10);
+}
+
+/** How many cells stay empty before the 1st in a week that starts on Monday. */
+export function leadingBlanks(point: MonthPoint): number {
+  return (new Date(`${dayOfMonth(point, 1)}T00:00:00.000Z`).getUTCDay() + 6) % 7;
+}
+
+function isTimeZone(value: string): boolean {
   if (value.length === 0 || value.trim() !== value) return false;
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: value }).format(0);
@@ -85,45 +131,42 @@ export function formatMonthTitle(point: MonthPoint): string {
   return `${first.toUpperCase()}${name.slice(1)} ${point.year}`;
 }
 
-export function formatRateDate(asOf: string): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(asOf);
-  if (!match) return asOf;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const name = GENITIVE[month - 1];
-  if (!name || !Number.isInteger(day)) return asOf;
-  return `${day} ${name} ${year}`;
+/** `ноябре`, for sentences such as «в ноябре». */
+function monthPrepositional(month: number): string {
+  return PREPOSITIONAL[month - 1] ?? "";
 }
 
-export function formatDayLabel(iso: string, timeZone: string): string {
-  const parts = zonedParts(new Date(iso), timeZone);
-  if (!parts) return iso;
-  const name = GENITIVE[parts.month - 1];
-  if (!name) return iso;
-  return `${parts.day} ${name}`;
+/** `2026-11-10` -> `10 ноября`. */
+export function formatDay(day: string): string {
+  const match = /^\d{4}-(\d{2})-(\d{2})/.exec(day);
+  const name = GENITIVE[Number(match?.[1]) - 1];
+  return name === undefined ? day : `${Number(match?.[2])} ${name}`;
 }
 
-/**
- * Heading of a day in a list: `Сегодня, 12 ноября`, `Вчера, 11 ноября`, otherwise `10 ноября, вт`.
- * `now` decides what today is, in the ledger's time zone.
- */
-export function formatDayHeading(iso: string, timeZone: string, now = new Date()): string {
-  const label = formatDayLabel(iso, timeZone);
-  const day = dayKey(iso, timeZone);
-  if (day === dayKey(now.toISOString(), timeZone)) return `Сегодня, ${label}`;
-  if (day === dayKey(new Date(now.getTime() - 86_400_000).toISOString(), timeZone)) return `Вчера, ${label}`;
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return label;
-  const weekday = new Intl.DateTimeFormat("ru-RU", { timeZone: safeZone(timeZone), weekday: "short" }).format(date);
-  return `${label}, ${weekday}`;
+/** The same with the year when it is another one than today's. */
+export function formatDayOf(day: string, today: string): string {
+  return day.slice(0, 4) === today.slice(0, 4) ? formatDay(day) : `${formatDay(day)} ${day.slice(0, 4)}`;
+}
+
+/** The day in two parts: what to notice first, and the rest. `Сегодня` + `12 ноября`, or `10 ноября` + `вт`. */
+export function dayHeading(day: string, today: string): { readonly name: string; readonly detail: string } {
+  if (day === today) return { name: "Сегодня", detail: formatDay(day) };
+  if (day === addDays(today, -1)) return { name: "Вчера", detail: formatDay(day) };
+  const weekday = WEEKDAYS[new Date(`${day}T00:00:00.000Z`).getUTCDay()] ?? "";
+  const year = day.slice(0, 4);
+  return { name: formatDay(day), detail: year === today.slice(0, 4) ? weekday : `${year}, ${weekday}` };
 }
 
 /** `10 ноября, 12:14`. */
 export function formatDateTime(iso: string, timeZone: string): string {
   const clock = formatClock(iso, timeZone);
-  const day = formatDayLabel(iso, timeZone);
+  const day = formatDay(dayKey(iso, timeZone));
   return clock === "" ? day : `${day}, ${clock}`;
+}
+
+/** `1290` -> `21:30`: a minute of the day as a clock. */
+export function formatMinute(minute: number): string {
+  return `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
 }
 
 /** Russian plural: `plural(3, "запись", "записи", "записей")` -> `записи`. */
@@ -136,12 +179,53 @@ export function plural(count: number, one: string, few: string, many: string): s
   return many;
 }
 
+/** `counted(3, "запись", "записи", "записей")` -> `3 записи`. */
+export function counted(count: number, one: string, few: string, many: string): string {
+  return `${groupDigits(String(count))}${GROUP}${plural(count, one, few, many)}`;
+}
+
 /** Share of a total as a whole percent, `<1` for a sliver, empty when there is no total to compare with. */
 export function formatShare(part: number, total: number): string {
   if (total <= 0 || part <= 0) return "";
   const percent = (part / total) * 100;
   if (percent < 1) return "<1%";
   return `${Math.round(percent)}%`;
+}
+
+/** The same share as the length of a bar, in percent. A sliver stays visible. */
+export function shareWidth(part: number, total: number): number {
+  if (total <= 0 || part <= 0) return 0;
+  return Math.min(100, Math.max(1.5, (part / total) * 100));
+}
+
+/**
+ * What was spent next to the month before, in words: `На 12% меньше, чем в ноябре к этому дню`.
+ * `partial` says that the month before is counted up to the same day. Empty when there is nothing to compare.
+ */
+export function compareSpending(input: {
+  readonly nowMinor: number;
+  readonly beforeMinor: number;
+  readonly beforeMonth: number;
+  readonly partial: boolean;
+}): string {
+  const { nowMinor, beforeMinor } = input;
+  const when = `в ${monthPrepositional(input.beforeMonth)}${input.partial ? " к этому дню" : ""}`;
+  if (nowMinor <= 0) return "";
+  if (beforeMinor <= 0) return `${when[0]?.toUpperCase()}${when.slice(1)} расходов не было`;
+  if (nowMinor === beforeMinor) return `Столько же, сколько ${when}`;
+  if (nowMinor >= beforeMinor * 2) {
+    const times =
+      nowMinor >= beforeMinor * 10 ? Math.round(nowMinor / beforeMinor) : roundTenth(nowMinor / beforeMinor);
+    const word = Number.isInteger(times) ? plural(times, "раз", "раза", "раз") : "раза";
+    return `В ${String(times).replace(".", ",")} ${word} больше, чем ${when}`;
+  }
+  const percent = Math.round((Math.abs(nowMinor - beforeMinor) / beforeMinor) * 100);
+  if (percent === 0) return `Почти столько же, сколько ${when}`;
+  return `На ${percent}% ${nowMinor < beforeMinor ? "меньше" : "больше"}, чем ${when}`;
+}
+
+function roundTenth(value: number): number {
+  return Math.round(value * 10) / 10;
 }
 
 const COMMON_CURRENCIES = ["EUR", "RSD", "RUB", "GBP", "USD"] as const;
@@ -196,7 +280,7 @@ export function formatUtcOffset(timeZone: string, now = new Date()): string {
   }
 }
 
-export function formatClock(iso: string, timeZone: string): string {
+function formatClock(iso: string, timeZone: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   return new Intl.DateTimeFormat("ru-RU", {
@@ -212,38 +296,119 @@ export function dayKey(iso: string, timeZone: string): string {
   return `${String(parts.year).padStart(4, "0")}-${String(parts.month).padStart(2, "0")}-${String(parts.day).padStart(2, "0")}`;
 }
 
+/** `1 200,50 RSD` or `350 RSD`: grouped, with a decimal comma, and without an empty fraction. */
 export function formatMinor(amountMinor: number, currency: string): string {
-  const negative = amountMinor < 0;
-  const body = formatMajor(Math.abs(amountMinor), currency, true);
-  return `${negative ? "−" : ""}${body} ${currency}`;
+  return `${formatAmount(amountMinor, currency)}${GROUP}${currency}`;
 }
 
 /** The number without the currency code, for places where the code is shown once nearby. */
 export function formatAmount(amountMinor: number, currency: string): string {
-  return `${amountMinor < 0 ? "−" : ""}${formatMajor(Math.abs(amountMinor), currency, true)}`;
+  return `${amountMinor < 0 ? "−" : ""}${formatMajor(Math.abs(amountMinor), currency)}`;
 }
 
 /** The number with the sign of a result: `+` above zero, `−` below, none at zero. No currency code. */
 export function formatSignedAmount(amountMinor: number, currency: string): string {
-  const sign = amountMinor > 0 ? "+" : amountMinor < 0 ? "−" : "";
-  return `${sign}${formatMajor(Math.abs(amountMinor), currency, true)}`;
+  return `${amountMinor > 0 ? "+" : ""}${formatAmount(amountMinor, currency)}`;
 }
 
 /** A signed amount for a list of movements: `+` for money in, `−` for money out. */
 export function formatSigned(amountMinor: number, currency: string, direction: "inflow" | "outflow"): string {
-  return `${direction === "inflow" ? "+" : "−"}${formatMajor(Math.abs(amountMinor), currency, true)} ${currency}`;
+  return `${direction === "inflow" ? "+" : "−"}${formatMajor(Math.abs(amountMinor), currency)}${GROUP}${currency}`;
 }
 
-export function formatMinorInput(amountMinor: number, currency: string): string {
-  return formatMajor(Math.abs(amountMinor), currency, false);
+/** An average or another figure that is not exact to the last unit: whole major units only. */
+export function formatRounded(amountMinor: number, currency: string): string {
+  const scale = 10 ** minorExponent(currency);
+  return formatMinor(Math.round(amountMinor / scale) * scale, currency);
 }
 
 /**
- * Read a typed major-unit amount back into stored minor units.
+ * What an amount field shows after a keystroke, and where the caret goes: digits in groups, one decimal comma
+ * for a comma or a dot, no more decimals than the currency has. Characters that do not fit are dropped.
+ */
+export function typeAmount(
+  raw: string,
+  caret: number,
+  currency: string,
+  signed = false,
+): { readonly text: string; readonly caret: number } {
+  const exponent = minorExponent(currency);
+  let major = "";
+  let fraction: string | null = null;
+  let kept = 0;
+  for (let index = 0; index < raw.length; index += 1) {
+    const char = raw.charAt(index);
+    if (/\d/.test(char)) {
+      if (fraction === null && major.length < MAX_DIGITS - exponent) major += char;
+      else if (fraction !== null && fraction.length < exponent) fraction += char;
+      else continue;
+    } else if ((char === "," || char === ".") && fraction === null && exponent > 0) fraction = "";
+    else continue;
+    // The caret stays after the same digits, wherever the group spaces move.
+    if (index < caret) kept += 1;
+  }
+  const zeros = /^0+(?=\d)/.exec(major)?.[0].length ?? 0;
+  major = major.slice(zeros);
+  kept = Math.max(0, kept - zeros);
+  if (major === "" && fraction !== null) {
+    major = "0";
+    kept += 1;
+  }
+  const sign = signed && /^\s*[-−]/.test(raw) ? "−" : "";
+  const text = `${sign}${groupDigits(major)}${fraction === null ? "" : `,${fraction}`}`;
+  return { text, caret: caretAfter(text, kept, sign.length) };
+}
+
+/** Position in `text` right after its first `kept` digits and comma. */
+function caretAfter(text: string, kept: number, start: number): number {
+  let position = start;
+  for (let seen = 0; seen < kept && position < text.length; position += 1) {
+    if (text[position] !== GROUP) seen += 1;
+  }
+  return position;
+}
+
+/**
+ * Reads what an amount field shows into minor units, digit by digit and never through a fraction.
+ * Null when it is empty or has more decimals than the currency.
+ */
+export function readAmount(text: string, currency: string): number | null {
+  const match = /^([-−]?)(\d+)(?:,(\d*))?$/.exec(text.replace(/\s/g, ""));
+  if (!match) return null;
+  const fraction = match[3] ?? "";
+  const exponent = minorExponent(currency);
+  if (fraction.length > exponent) return null;
+  const minor = Number(`${match[2]}${fraction.padEnd(exponent, "0")}`);
+  if (!Number.isSafeInteger(minor)) return null;
+  return match[1] === "" || minor === 0 ? minor : -minor;
+}
+
+/** What is wrong with a typed amount that has to be above zero. Empty when it is fine. */
+export function amountProblem(text: string, currency: string): string {
+  if (text.trim() === "") return "Укажите сумму.";
+  const minor = readAmount(text, currency);
+  if (minor === null) {
+    const digits = minorExponent(currency);
+    return digits === 0
+      ? `В ${currency} сумма без дробной части.`
+      : `В ${currency} не больше ${digits} знаков после запятой.`;
+  }
+  return minor > 0 ? "" : "Сумма должна быть больше нуля.";
+}
+
+/** An amount pasted from elsewhere, such as `1.234,56 €` or `1,234.56`, the way the field shows it. */
+export function pasteAmount(text: string, currency: string): string | null {
+  const number = /\d[\d\s.,]*/.exec(text)?.[0].replace(/[\s.,]+$/, "");
+  const minor = number === undefined ? null : parseMinorInput(number, currency);
+  return minor === null ? null : formatAmount(minor, currency);
+}
+
+/**
+ * Reads an amount written elsewhere into minor units, guessing which separator groups and which is decimal.
  * Returns null when the text is empty or has more fraction digits than the currency allows.
  */
 export function parseMinorInput(input: string, currency: string): number | null {
-  let compact = input.replace(/[\u00A0\u202F\u2009]/g, " ").trim();
+  let compact = input.replace(/\s/g, " ").trim();
   if (compact.length === 0) return null;
   if (compact.startsWith("+")) compact = compact.slice(1).trim();
   if (compact.startsWith("−") || compact.startsWith("-")) return null;
@@ -259,14 +424,16 @@ export function parseMinorInput(input: string, currency: string): number | null 
   return minor;
 }
 
-function formatMajor(absoluteMinor: number, currency: string, grouped: boolean): string {
+function formatMajor(absoluteMinor: number, currency: string): string {
   const exponent = minorExponent(currency);
   const scale = 10 ** exponent;
-  const major = Math.floor(absoluteMinor / scale);
+  const major = groupDigits(String(Math.floor(absoluteMinor / scale)));
   const fraction = absoluteMinor % scale;
-  const majorText = grouped ? new Intl.NumberFormat("ru-RU").format(major) : String(major);
-  if (exponent === 0) return majorText;
-  return `${majorText},${String(fraction).padStart(exponent, "0")}`;
+  return fraction === 0 ? major : `${major},${String(fraction).padStart(exponent, "0")}`;
+}
+
+function groupDigits(digits: string): string {
+  return digits.replace(/\B(?=(\d{3})+(?!\d))/g, GROUP);
 }
 
 function splitMajorFraction(compact: string): { major: string; fraction: string } | null {

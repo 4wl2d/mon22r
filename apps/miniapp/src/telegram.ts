@@ -1,10 +1,13 @@
 import {
   backButton,
+  closingBehavior,
   hapticFeedback,
   init,
   miniApp,
   openLink,
+  openTelegramLink,
   retrieveRawInitData,
+  swipeBehavior,
   themeParams,
   viewport,
 } from "@tma.js/sdk";
@@ -89,6 +92,30 @@ export function openExternal(url: string): void {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
+/** Opens Telegram's own "send to" sheet with a link and a line of text next to it. */
+export function shareLink(link: string, text: string): void {
+  const url = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(text)}`;
+  try {
+    if (openTelegramLink.isAvailable()) {
+      openTelegramLink(url);
+      return;
+    }
+  } catch {
+    // Fall through to the browser, where t.me offers the same.
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
+/** Puts text on the clipboard. False when the web view does not allow it; the text is then selectable by hand. */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** True when the Mini App can hand the screen back to the chat. */
 export function canReturnToChat(): boolean {
   try {
@@ -98,7 +125,7 @@ export function canReturnToChat(): boolean {
   }
 }
 
-/** Closes the Mini App, which leaves the owner in the chat with the keyboard one tap away. */
+/** Closes the Mini App, which leaves the person in the chat with the keyboard one tap away. */
 export function returnToChat(): void {
   try {
     if (miniApp.close.isAvailable()) miniApp.close();
@@ -139,6 +166,59 @@ function syncBackButton(): void {
     }
   } catch {
     // A client without the button still has the close control inside every sheet.
+  }
+}
+
+let sheets = 0;
+
+/**
+ * While a sheet is open, a swipe down belongs to it: the client must not take it for closing the Mini App.
+ * Returns the function that gives the gesture back.
+ */
+export function holdSwipes(): () => void {
+  sheets += 1;
+  syncSwipes();
+  return () => {
+    sheets -= 1;
+    syncSwipes();
+  };
+}
+
+function syncSwipes(): void {
+  if (!inTelegram) return;
+  try {
+    if (!swipeBehavior.isMounted() && swipeBehavior.mount.isAvailable()) swipeBehavior.mount();
+    if (sheets > 0) {
+      if (swipeBehavior.disableVertical.isAvailable()) swipeBehavior.disableVertical();
+    } else if (swipeBehavior.enableVertical.isAvailable()) swipeBehavior.enableVertical();
+  } catch {
+    // Older clients have no such gesture.
+  }
+}
+
+let unsaved = 0;
+
+/**
+ * While something typed is not saved, the client asks before it closes the Mini App.
+ * Returns the function that lets it close again.
+ */
+export function holdClosing(): () => void {
+  unsaved += 1;
+  syncClosing();
+  return () => {
+    unsaved -= 1;
+    syncClosing();
+  };
+}
+
+function syncClosing(): void {
+  if (!inTelegram) return;
+  try {
+    if (!closingBehavior.isMounted() && closingBehavior.mount.isAvailable()) closingBehavior.mount();
+    const set = unsaved > 0 ? closingBehavior.enableConfirmation : closingBehavior.disableConfirmation;
+    if (set.isAvailable()) set();
+  } catch {
+    // Without it the sheet itself still asks.
   }
 }
 

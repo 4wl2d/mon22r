@@ -45,8 +45,11 @@ function PickerSheet({
           spellCheck={false}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {
-            // The sheet can sit inside a form; Enter in the search must not submit it.
-            if (event.key === "Enter") event.preventDefault();
+            // Enter takes the only match, and otherwise does nothing.
+            if (event.key !== "Enter") return;
+            event.preventDefault();
+            const [only] = shown;
+            if (shown.length === 1 && only !== undefined) onPick(only.id);
           }}
         />
       </div>
@@ -151,7 +154,9 @@ export function CurrencyChoice({
   ];
   return (
     <div className="field">
-      <span className="field-label">{label}</span>
+      <span className="field-label" aria-hidden="true">
+        {label}
+      </span>
       <Chips
         options={options}
         value={uncommon ? OTHER : value}
