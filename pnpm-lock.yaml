@@ -65,7 +65,7 @@ importers:
     dependencies:
       '@hono/node-server':
         specifier: ^2.1.13
-        version: 2.1.13(hono@4.13.18)
+        version: 2.1.13(hono@4.13.26)
       '@mon22r/db':
         specifier: workspace:*
         version: link:../../packages/db
@@ -82,8 +82,8 @@ importers:
         specifier: ^1.48.0
         version: 1.48.0
       hono:
-        specifier: ^4.13.18
-        version: 4.13.18
+        specifier: ^4.13.26
+        version: 4.13.26
     devDependencies:
       '@types/node':
         specifier: ^22.20.8
@@ -764,8 +764,8 @@ packages:
     resolution: {integrity: sha512-/QMphprJxroslpNCFR3SFQwOobjf6uCAmz+OzK94FAVvhQxG/NmKqnkLVhnKkcZ6hruwAFKka6+34Zzg5CjAiQ==}
     engines: {node: ^12.20.0 || >=14.13.1}
 
-  hono@4.13.18:
-    resolution: {integrity: sha512-H9q/E1XizaWstJxUW881dmLxEj+t/TrGGnyxINkm4+sK0qUwsMtFdo2BWI9Vs3cIS19MU6b6iCijoUoEf4f3DA==}
+  hono@4.13.26:
+    resolution: {integrity: sha512-VHFrQfA69ha3J0bpxZ0P0GgoKVv6vMH6kmhYC5jmWfRrDt3z5GspR7UrCSyDAc63reI9VvsfdWvPUXjzNU3xYQ==}
     engines: {node: '>=16.9.0'}
 
   ieee754@1.2.1:
@@ -1253,9 +1253,9 @@ snapshots:
 
   '@grammyjs/types@5.2.0': {}
 
-  '@hono/node-server@2.1.13(hono@4.13.18)':
+  '@hono/node-server@2.1.13(hono@4.13.26)':
     dependencies:
-      hono: 4.13.18
+      hono: 4.13.26
 
   '@jridgewell/resolve-uri@3.1.2': {}
 
@@ -1550,7 +1550,7 @@ snapshots:
       - encoding
       - supports-color
 
-  hono@4.13.18: {}
+  hono@4.13.26: {}
 
   ieee754@1.2.1: {}
 

@@ -15,7 +15,7 @@
     "@mon22r/importers": "workspace:*",
     "@tma.js/init-data-node": "^2.0.8",
     "grammy": "^1.48.0",
-    "hono": "^4.13.18"
+    "hono": "^4.13.26"
   },
   "devDependencies": {
     "@types/node": "^22.20.8"
